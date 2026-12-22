@@ -13,18 +13,11 @@
 #import <UIKit/UIKit.h>
 #import "RCBaseTableView.h"
 @class RCNetworkIndicatorView;
-@class RCConversationViewController;
-
-NS_ASSUME_NONNULL_BEGIN
 
 /// 会话列表界面类
 @interface RCConversationListViewController : RCBaseViewController <UITableViewDataSource, UITableViewDelegate>
 
 #pragma mark - 初始化
-
-/// 呈现已完成业务配置的会话页面。容器内自动选择单栏或详情栏；独立使用时沿用当前导航栈 push。
-/// 必须在主线程调用；不会调用容器的会话页面 factory。
-- (void)showConversationViewController:(RCConversationViewController *)viewController animated:(BOOL)animated;
 
 /// 初始化会话列表
 ///
@@ -34,7 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// - Returns: 会话列表对象
 /// 聚合为一条显示指的是，将指定会话类型的所有会话在会话列表中聚合显示成一条，点击进入会显示该会话类型的所有会话列表。
 - (instancetype)initWithDisplayConversationTypes:(NSArray *)displayConversationTypeArray
-                      collectionConversationType:(nullable NSArray *)collectionConversationTypeArray;
+                      collectionConversationType:(NSArray *)collectionConversationTypeArray;
 
 #pragma mark - 设置需要显示和聚合显示的会话类型
 
@@ -45,7 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 列表中需要聚合为一条显示的会话类型数组
 /// 数组中的元素为RCConversationType转换的NSNumber
-@property (nonatomic, strong, nullable) NSArray *collectionConversationTypeArray;
+@property (nonatomic, strong) NSArray *collectionConversationTypeArray;
 
 /// 设置在列表中需要显示的会话类型
 /// - Parameter conversationTypeArray: 列表中需要显示的会话类型数组(需要将RCConversationType转为NSNumber构建Array)
@@ -54,7 +47,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 设置在列表中需要聚合为一条显示的会话类型
 /// - Parameter conversationTypeArray: 列表中需要聚合为一条显示的会话类型数组(需要将RCConversationType转为NSNumber构建Array)
-- (void)setCollectionConversationType:(nullable NSArray *)conversationTypeArray;
+- (void)setCollectionConversationType:(NSArray *)conversationTypeArray;
 
 /// 当前会话列表是否为从聚合Cell点击进入的子会话列表
 /// 您在点击会话列表中的聚合Cell跳转到到子会话列表时，需要将此属性设置为YES。
@@ -222,4 +215,3 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)notifyUpdateUnreadMessageCount;
 
 @end
-NS_ASSUME_NONNULL_END

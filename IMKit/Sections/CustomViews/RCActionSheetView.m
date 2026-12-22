@@ -26,9 +26,7 @@
 
 @property (nonatomic, strong) UIView *headView; //标题头视图
 
-@property (nonatomic, strong) UILabel *titleLabel;
-
-@property (nonatomic, assign) BOOL hasShown;
+@property (nonatomic, assign) CGSize viewSize; //父view的大小
 
 @property (nonatomic, copy) void (^selectedBlock)(NSInteger index); //选择单元格block
 
@@ -53,9 +51,9 @@
                   cancelTitle:(NSString *)cancelTitle
                 selectedBlock:(void (^)(NSInteger index))selectedBlock
                   cancelBlock:(void (^)(void))cancelBlock{
-    self = [super initWithFrame:CGRectMake(0, 0, viewSize.width, viewSize.height)];
+    self = [super init];
     if (self) {
-        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _viewSize = viewSize;
         if (title.length > 0) {
             _title = title;
             [self addTitleView];
@@ -91,26 +89,28 @@
 
 #pragma mark------ 创建UI视图
 - (void)addTitleView{
-    self.headView = [[UIView alloc] initWithFrame:CGRectZero];
-    self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.titleLabel.textAlignment = NSTextAlignmentCenter;
-    self.titleLabel.font = [UIFont systemFontOfSize:14];
-    self.titleLabel.numberOfLines = 0;
-    self.titleLabel.textColor = RCDynamicColor(@"text_secondary_color", @"0x8b8b8b", @"0x878787");
-    self.titleLabel.text = self.title;
-    [self.headView addSubview:self.titleLabel];
+    CGFloat height = [RCKitUtility getTextDrawingSize:self.title font:[UIFont systemFontOfSize:15] constrainedSize:CGSizeMake(self.viewSize.width-20, MAXFLOAT)].height;
+    self.headView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.viewSize.width, height + 30)];
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 0, self.headView.frame.size.width - 20, self.headView.frame.size.height)];
+    titleLabel.textAlignment = NSTextAlignmentCenter;
+    titleLabel.font = [UIFont systemFontOfSize:14];
+    titleLabel.numberOfLines = 0;
+    titleLabel.textColor = RCDYCOLOR(0x8b8b8b, 0x878787);
+    titleLabel.text = self.title;
+    [self.headView addSubview:titleLabel];
     self.tableView.tableHeaderView = self.headView;
 }
 
 - (void)createUI {
+    self.frame = [UIScreen mainScreen].bounds;
     [self addSubview:self.maskCoverView];
     [self addSubview:self.tableView];
 }
 
 - (UIView *)maskCoverView {
     if (!_maskCoverView) {
-        _maskCoverView = [[UIView alloc] initWithFrame:self.bounds];
-        _maskCoverView.backgroundColor = RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000");
+        _maskCoverView = [[UIView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+        _maskCoverView.backgroundColor = [UIColor blackColor];
         _maskCoverView.alpha = 0.4;
         _maskCoverView.userInteractionEnabled = YES;
     }
@@ -125,12 +125,11 @@
         _tableView.estimatedSectionFooterHeight = 0;
         _tableView.delegate = self;
         _tableView.dataSource = self;
-        _tableView.backgroundColor = RCDynamicColor(@"common_background_color", @"0xffffff", @"0x1d1d1d");
+        _tableView.backgroundColor = RCDYCOLOR(0xffffff, 0x1d1d1d);
         _tableView.separatorInset = UIEdgeInsetsMake(0, -50, 0, 0);
-        _tableView.separatorColor = RCDynamicColor(@"line_background_color", @"0xe3e5e6", @"0x2f2f2f");
+        _tableView.separatorColor = RCDYCOLOR(0xE3E5E6, 0x2f2f2f);
         _tableView.rowHeight = 56.0;
         _tableView.bounces = NO;
-        _tableView.scrollEnabled = NO;
         [_tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"OneCell"];
     }
     return _tableView;
@@ -149,15 +148,14 @@
     RCBaseTableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"OneCell"];
     if (indexPath.section == 0) {
         cell.textLabel.text = _cellArray[indexPath.row];
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else {
         cell.textLabel.text = _cancelTitle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
-    cell.contentView.backgroundColor = RCDynamicColor(@"common_background_color", @"0xffffff", @"0x1d1d1d");
+    cell.contentView.backgroundColor = RCDYCOLOR(0xffffff, 0x1d1d1d);
     cell.textLabel.textAlignment = NSTextAlignmentCenter;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.font = [[RCKitConfig defaultConfig].font fontOfSize:17];
-    cell.textLabel.textColor = RCDynamicColor(@"text_primary_color", @"0x333333", @"0xffffffe5");
+    cell.textLabel.textColor = [RCKitUtility generateDynamicColor:HEXCOLOR(0x333333) darkColor:[HEXCOLOR(0xffffff) colorWithAlphaComponent:0.9]];
     return cell;
 }
 
@@ -185,7 +183,7 @@
 - (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
     if (section == 0) {
         UIView *footerView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tableView.bounds.size.width, Space_Line)];
-        footerView.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xf7f7f7", @"0x111111");
+        footerView.backgroundColor = RCDYCOLOR(0xf7f7f7, 0x111111);
         return footerView;
     } else {
         return nil;
@@ -208,36 +206,15 @@
 
 //滑动弹出
 - (void)show {
-    self.maskCoverView.frame = self.bounds;
-    UIEdgeInsets insets = UIEdgeInsetsZero;
-    if (@available(iOS 11.0, *)) {
-        insets = self.safeAreaInsets;
-    }
-    // 面板整体避让左右安全区，表头和单元格在面板内部统一布局。
-    CGFloat width = MAX(0, CGRectGetWidth(self.bounds) - insets.left - insets.right);
-    if (self.headView) {
-        CGFloat titleWidth = MAX(0, width - 20);
-        CGFloat titleHeight = [RCKitUtility getTextDrawingSize:self.title
-                                                       font:self.titleLabel.font
-                                            constrainedSize:CGSizeMake(titleWidth, MAXFLOAT)].height + 30;
-        CGFloat previousHeight = CGRectGetHeight(self.headView.bounds);
-        self.headView.frame = CGRectMake(0, 0, width, titleHeight);
-        self.titleLabel.frame = CGRectMake(10, 0, titleWidth, titleHeight);
-        if (self.tableView.tableHeaderView != self.headView ||
-            previousHeight != titleHeight) {
-            self.tableView.tableHeaderView = self.headView;
-        }
-    }
-    CGFloat height = self.tableView.rowHeight * (self.cellArray.count + 1) +
-        CGRectGetHeight(self.headView.bounds) + Space_Line * 2 + insets.bottom;
-    self.tableView.frame = CGRectMake(insets.left, CGRectGetHeight(self.bounds) - height, width, height);
-    if (!self.hasShown) {
-        self.hasShown = YES;
-        self.tableView.transform = CGAffineTransformMakeTranslation(0, height);
-        [UIView animateWithDuration:.2 animations:^{
-            self.tableView.transform = CGAffineTransformIdentity;
-        }];
-    }
+    _tableView.frame =
+        CGRectMake(0, self.viewSize.height, self.viewSize.width,
+                   _tableView.rowHeight * (_cellArray.count + 1) + _headView.bounds.size.height + (Space_Line * 2) + [RCKitUtility getWindowSafeAreaInsets].bottom);
+    [UIView animateWithDuration:.2
+                     animations:^{
+                         CGRect rect = _tableView.frame;
+                         rect.origin.y -= _tableView.bounds.size.height;
+                         _tableView.frame = rect;
+                     }];
 }
 
 //滑动消失

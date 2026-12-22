@@ -38,7 +38,6 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
 @property (nonatomic, strong) NSMutableArray<RCAssetModel *> *selectedArr;
 @property (nonatomic, strong) NSMutableArray<RCAssetModel *> *selectedVideoArray;
 @property (nonatomic, assign) NSInteger currentIndex;
-@property (nonatomic, assign) BOOL updatingPreviewLayout;
 
 @property (nonatomic, copy) NSString *currentAssetIdentifier;
 
@@ -66,9 +65,9 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
     [super viewDidLoad];
     self.automaticallyAdjustsScrollViewInsets = NO;
     self.collectionView.scrollsToTop = NO;
-    self.collectionView.backgroundColor = RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000");
+    self.collectionView.backgroundColor = [UIColor blackColor];
     self.collectionView.showsHorizontalScrollIndicator = NO;
-    [self updatePreviewLayoutForSize:self.view.bounds.size];
+    self.collectionView.contentSize = CGSizeMake(SCREEN_WIDTH * self.previewPhotosArr.count, SCREEN_HEIGHT);
     self.collectionView.pagingEnabled = YES;
     UITapGestureRecognizer *gesture = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapAction:)];
     [self.collectionView addGestureRecognizer:gesture];
@@ -81,19 +80,6 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
 
 - (BOOL)prefersStatusBarHidden {
     return YES;
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    [self updatePreviewLayoutForSize:self.collectionView.bounds.size];
-}
-
-- (void)viewWillTransitionToSize:(CGSize)size
-       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
-    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
-    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {
-        [self updatePreviewLayoutForSize:size];
-    } completion:nil];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -124,32 +110,13 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
 + (instancetype)imagePickerViewController {
     RCPhotoPreviewCollectionViewFlowLayout *flowLayout = [[RCPhotoPreviewCollectionViewFlowLayout alloc] init];
     [flowLayout setScrollDirection:UICollectionViewScrollDirectionHorizontal];
-    flowLayout.itemSize = CGSizeZero;
+    flowLayout.itemSize = CGSizeMake(SCREEN_WIDTH, SCREEN_HEIGHT);
     flowLayout.minimumInteritemSpacing = 0;
     flowLayout.minimumLineSpacing = 0;
     flowLayout.sectionInset = UIEdgeInsetsMake(0, 0, 0, 0);
     RCPhotoPreviewCollectionViewController *previewViewController =
         [[RCPhotoPreviewCollectionViewController alloc] initWithCollectionViewLayout:flowLayout];
     return previewViewController;
-}
-
-- (void)updatePreviewLayoutForSize:(CGSize)size {
-    if (size.width <= 0 || size.height <= 0) {
-        return;
-    }
-    RCPhotoPreviewCollectionViewFlowLayout *flowLayout = (RCPhotoPreviewCollectionViewFlowLayout *)self.collectionView.collectionViewLayout;
-    // 普通布局回调保留手势产生的偏移，避免打断翻页。
-    if (CGSizeEqualToSize(flowLayout.itemSize, size)) {
-        return;
-    }
-    self.updatingPreviewLayout = YES;
-    flowLayout.itemSize = size;
-    [flowLayout invalidateLayout];
-    self.collectionView.contentSize = CGSizeMake(size.width * self.previewPhotosArr.count, size.height);
-    if (self.previewPhotosArr.count > self.currentIndex) {
-        self.collectionView.contentOffset = CGPointMake(size.width * self.currentIndex, 0);
-    }
-    self.updatingPreviewLayout = NO;
 }
 
 - (void)previewPhotosWithSelectArr:(NSMutableArray *)selectedArr
@@ -197,10 +164,10 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
     } else {
         cell = [collectionView dequeueReusableCellWithReuseIdentifier:reuseIdentifier forIndexPath:indexPath];
         //    [self _updateTopBarStatus];
-        __weak typeof(self) weakSelf = self;
+        //        __weak typeof(self) weakSelf = self;
         [cell setSingleTap:^{
-            weakSelf.topView.hidden = !weakSelf.topView.hidden;
-            weakSelf.bottomView.hidden = weakSelf.topView.hidden;
+            //            weakSelf.topView.hidden = !weakSelf.topView.hidden;
+            //            weakSelf.bottomView.hidden = weakSelf.topView.hidden;
         }];
     }
     [cell configPreviewCellWithItem:model];
@@ -218,14 +185,8 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
 
 #pragma mark - UIScrollViewDelegate
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    UICollectionViewFlowLayout *flowLayout = (UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;
-    // 尺寸切换期间的偏移仍属于旧分页，不能据此改变当前照片。
-    if (self.updatingPreviewLayout || !CGSizeEqualToSize(flowLayout.itemSize, scrollView.bounds.size) ||
-        flowLayout.itemSize.width <= 0) {
-        return;
-    }
     CGPoint offSet = scrollView.contentOffset;
-    int index = (int)roundf(offSet.x / flowLayout.itemSize.width);
+    int index = (int)roundf(offSet.x / self.view.frame.size.width);
     if (index != self.currentIndex){
         self.currentIndex = index;
         [self _updateTopBarStatus];
@@ -294,7 +255,7 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
         return;
     }
     //如果预览页面当前的视频图片也无法 iCloud 下载，那么就得报错
-    if(selectModel.isDownloadFailFromiCloud ) {
+    if(selectModel.isDownloadFailFromiCloud || [selectModel isVideoAssetInvalid]) {
         [RCAlertView showAlertController:nil message:RCLocalizedString(@"DownloadFailFromiCloud") cancelTitle:RCLocalizedString(@"Confirm") inViewController:self];
         return;
     }
@@ -347,9 +308,7 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
                                               [self.selectedArr addObject:model];
                                           }
                                       }
-                                      if (!self.allPhotosArr[i].isSelect) {
-                                          self.allPhotosArr[i].isSelect = YES;
-                                      }
+                                      self.allPhotosArr[i].isSelect = YES;
                                       [self _updateTopBarStatus];
                                   } else {
                                       [RCAlertView showAlertController:nil message:RCLocalizedString(@"Max_Selected_Photos") cancelTitle:RCLocalizedString(@"i_know_it") inViewController:self];
@@ -394,86 +353,58 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
 #pragma mark - Private Methods
 
 - (void)creatTopView {
-    self.topView = [[UIView alloc] initWithFrame:CGRectZero];
-    self.topView.translatesAutoresizingMaskIntoConstraints = NO;
-    _topView.backgroundColor = RCDynamicColor(@"pop_layer_background_color", @"0x222222cc",  @"0x222222cc");
-    [self.view addSubview:_topView];
-    NSLayoutYAxisAnchor *topAnchor = self.view.topAnchor;
-    NSLayoutYAxisAnchor *buttonTopAnchor = _topView.topAnchor;
-    NSLayoutXAxisAnchor *leftAnchor = _topView.leftAnchor;
-    NSLayoutXAxisAnchor *rightAnchor = _topView.rightAnchor;
-    if (@available(iOS 11.0, *)) {
-        topAnchor = self.view.safeAreaLayoutGuide.topAnchor;
-        buttonTopAnchor = _topView.safeAreaLayoutGuide.topAnchor;
-        leftAnchor = _topView.safeAreaLayoutGuide.leftAnchor;
-        rightAnchor = _topView.safeAreaLayoutGuide.rightAnchor;
+    CGFloat originY = RC_IOS_SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"7.0") ? 20 : 0;
+    if ([UIApplication sharedApplication].statusBarFrame.size.height > 25) {
+        originY = 44;
     }
-    // 工具栏背景铺满页面，交互控件跟随当前页面的安全区。
-    [NSLayoutConstraint activateConstraints:@[
-        [_topView.leftAnchor constraintEqualToAnchor:self.view.leftAnchor],
-        [_topView.rightAnchor constraintEqualToAnchor:self.view.rightAnchor],
-        [_topView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [_topView.bottomAnchor constraintEqualToAnchor:topAnchor constant:64]
-    ]];
+    self.topView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, SCREEN_WIDTH, originY + 44)];
+    _topView.backgroundColor = [HEXCOLOR(0x222222) colorWithAlphaComponent:0.8];
+    [self.view addSubview:_topView];
     RCBaseButton *backButton = [RCBaseButton buttonWithType:UIButtonTypeCustom];
-    UIImage *img = RCDynamicImage(@"photo_preview_navigator_white_back_img", @"navigator_white_back");
+    UIImage *img = RCResourceImage(@"navigator_white_back");
     img = [RCSemanticContext imageflippedForRTL:img];
     [backButton setImage:img forState:UIControlStateNormal];
     [backButton setContentEdgeInsets:UIEdgeInsetsMake(0, 0, 0, 6)];
-    backButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [backButton sizeToFit];
+    if ([UIApplication sharedApplication].statusBarFrame.size.height > 25) {
+        backButton.frame = CGRectMake(10, _topView.frame.size.height / 2, 44, 44);
+    } else {
+        backButton.frame = CGRectMake(10, _topView.frame.size.height / 2 - 44 / 2, 44, 44);
+    }
 
     [backButton addTarget:self action:@selector(backButtonAction) forControlEvents:UIControlEventTouchUpInside];
     [_topView addSubview:backButton];
 
     RCBaseButton *stateButton = [RCBaseButton buttonWithType:UIButtonTypeCustom];
-    [stateButton setImage:RCDynamicImage(@"photo_preview_uncheck_img", @"photo_preview_unselected") forState:UIControlStateNormal];
-    [stateButton setImage:RCDynamicImage(@"photo_preview_check_img", @"photo_preview_selected") forState:UIControlStateSelected];
-    stateButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [stateButton setImage:RCResourceImage(@"photo_preview_unselected") forState:UIControlStateNormal];
+    [stateButton setImage:RCResourceImage(@"photo_preview_selected") forState:UIControlStateSelected];
+    [stateButton sizeToFit];
     stateButton.imageEdgeInsets = (UIEdgeInsets){12, 12, 12, 12};
+    if ([UIApplication sharedApplication].statusBarFrame.size.height > 25) {
+        stateButton.frame = CGRectMake(_topView.frame.size.width - 10 - 44, _topView.frame.size.height / 2, 44, 44);
+    } else {
+        stateButton.frame =
+            CGRectMake(_topView.frame.size.width - 10 - 44, _topView.frame.size.height / 2 - 44 / 2, 44, 44);
+    }
+    // RTL 切换
+    [RCSemanticContext swapFrameForRTL:backButton withView:stateButton];
+    
     [stateButton addTarget:self action:@selector(isSelectedButtonAction:) forControlEvents:UIControlEventTouchUpInside];
     [_topView addSubview:self.selectedButton = stateButton];
-    UIView *leftButton = [RCSemanticContext isRTL] ? stateButton : backButton;
-    UIView *rightButton = [RCSemanticContext isRTL] ? backButton : stateButton;
-    [NSLayoutConstraint activateConstraints:@[
-        [backButton.widthAnchor constraintEqualToConstant:44],
-        [backButton.heightAnchor constraintEqualToConstant:44],
-        [stateButton.widthAnchor constraintEqualToConstant:44],
-        [stateButton.heightAnchor constraintEqualToConstant:44],
-        [backButton.topAnchor constraintEqualToAnchor:buttonTopAnchor constant:10],
-        [stateButton.topAnchor constraintEqualToAnchor:backButton.topAnchor],
-        [leftButton.leftAnchor constraintEqualToAnchor:leftAnchor constant:10],
-        [rightButton.rightAnchor constraintEqualToAnchor:rightAnchor constant:-10]
-    ]];
 }
 
 - (void)createBottomView {
-    _bottomView = [[UIView alloc] initWithFrame:CGRectZero];
-    _bottomView.translatesAutoresizingMaskIntoConstraints = NO;
-    _bottomView.backgroundColor = RCDynamicColor(@"pop_layer_background_color", @"0x222222cc",  @"0x222222cc");
+    CGFloat safeAreaHomeBarHeight = [RCKitUtility getWindowSafeAreaInsets].bottom;
+    _bottomView = [[UIView alloc]
+        initWithFrame:CGRectMake(0, self.view.bounds.size.height - 49 - safeAreaHomeBarHeight,
+                                 self.view.bounds.size.width, 49 + safeAreaHomeBarHeight)];
+    _bottomView.backgroundColor = [HEXCOLOR(0x222222) colorWithAlphaComponent:0.8];
     [self.view addSubview:_bottomView];
-    NSLayoutYAxisAnchor *bottomAnchor = self.view.bottomAnchor;
-    id bottomLayoutItem = _bottomView;
-    if (@available(iOS 11.0, *)) {
-        bottomAnchor = self.view.safeAreaLayoutGuide.bottomAnchor;
-        bottomLayoutItem = _bottomView.safeAreaLayoutGuide;
-    }
-    [NSLayoutConstraint activateConstraints:@[
-        [_bottomView.leftAnchor constraintEqualToAnchor:self.view.leftAnchor],
-        [_bottomView.rightAnchor constraintEqualToAnchor:self.view.rightAnchor],
-        [_bottomView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [_bottomView.topAnchor constraintEqualToAnchor:bottomAnchor constant:-49]
-    ]];
     // add button for bottom bar
     _sendButton = [[RCBaseButton alloc] init];
-    _sendButton.layer.cornerRadius = 5.0f;
-    _sendButton.contentEdgeInsets = UIEdgeInsetsMake(5, 12, 5, 12);
     [_sendButton setTitle:RCLocalizedString(@"Send") forState:UIControlStateNormal];
-    [_sendButton setTitleColor:RCDynamicResourceColor(@"control_title_white_color",@"photoPreview_send_disable", @"0x959595")
-                   forState:UIControlStateDisabled];
-    [_sendButton setTitleColor:RCDynamicResourceColor(@"control_title_white_color", @"photoPicker_send_normal", @"0x0099ff")
-                      forState:UIControlStateNormal];
-    [_sendButton setBackgroundColor:RCDynamicColor(@"disabled_color", @"0x00000000", @"0x00000000")];
-
+    [_sendButton setTitleColor:RCResourceColor(@"photoPreview_send_disable", @"0x959595")
+                      forState:UIControlStateDisabled];
     [_sendButton addTarget:self action:@selector(sendImageMessageButton:) forControlEvents:UIControlEventTouchUpInside];
     [_bottomView addSubview:_sendButton];
     [self _updateBottomSendImageCountButton];
@@ -487,7 +418,7 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
 
     _editButton = [RCBaseButton buttonWithType:(UIButtonTypeCustom)];
     [_editButton setTitle:RCLocalizedString(@"Edit") forState:(UIControlStateNormal)];
-    [_editButton setTitleColor:RCDynamicResourceColor(@"text_secondary_color", @"photoPreview_send_disable", @"0x959595")
+    [_editButton setTitleColor:RCResourceColor(@"photoPreview_send_disable", @"0x959595")
                       forState:UIControlStateNormal];
     [_editButton addTarget:self action:@selector(editBtnClick:) forControlEvents:(UIControlEventTouchUpInside)];
     [_bottomView addSubview:_editButton];
@@ -515,10 +446,16 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
                                                                    metrics:nil
                                                                      views:NSDictionaryOfVariableBindings(_editButton)]];
 
+        [_bottomView addConstraints:[NSLayoutConstraint constraintsWithVisualFormat:@"H:[_sendButton]-32-[_fullButton]"
+                                                                            options:kNilOptions
+                                                                            metrics:nil
+                                                                              views:NSDictionaryOfVariableBindings(
+                                                                                        _fullButton, _sendButton)]];
+
         [_bottomView addConstraint:[NSLayoutConstraint constraintWithItem:_fullButton
                                                                 attribute:NSLayoutAttributeRight
                                                                 relatedBy:NSLayoutRelationEqual
-                                                                   toItem:bottomLayoutItem
+                                                                   toItem:_bottomView
                                                                 attribute:NSLayoutAttributeRight
                                                                multiplier:1
                                                                  constant:-10]];
@@ -526,7 +463,7 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
         [_bottomView addConstraint:[NSLayoutConstraint constraintWithItem:_sendButton
                                                                 attribute:NSLayoutAttributeLeft
                                                                 relatedBy:NSLayoutRelationEqual
-                                                                   toItem:bottomLayoutItem
+                                                                   toItem:_bottomView
                                                                 attribute:NSLayoutAttributeLeft
                                                                multiplier:1
                                                                  constant:10]];
@@ -534,7 +471,7 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
         [_bottomView addConstraint:[NSLayoutConstraint constraintWithItem:_editButton
                                                                 attribute:NSLayoutAttributeCenterX
                                                                 relatedBy:NSLayoutRelationEqual
-                                                                   toItem:bottomLayoutItem
+                                                                   toItem:_bottomView
                                                                 attribute:NSLayoutAttributeCenterX
                                                                multiplier:1
                                                                  constant:0]];
@@ -556,10 +493,16 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
                                                                    metrics:nil
                                                                      views:NSDictionaryOfVariableBindings(_editButton)]];
 
+        [_bottomView addConstraints:[NSLayoutConstraint constraintsWithVisualFormat:@"H:[_fullButton]-32-[_sendButton]"
+                                                                            options:kNilOptions
+                                                                            metrics:nil
+                                                                              views:NSDictionaryOfVariableBindings(
+                                                                                        _fullButton, _sendButton)]];
+
         [_bottomView addConstraint:[NSLayoutConstraint constraintWithItem:_sendButton
                                                                 attribute:NSLayoutAttributeRight
                                                                 relatedBy:NSLayoutRelationEqual
-                                                                   toItem:bottomLayoutItem
+                                                                   toItem:_bottomView
                                                                 attribute:NSLayoutAttributeRight
                                                                multiplier:1
                                                                  constant:-10]];
@@ -567,7 +510,7 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
         [_bottomView addConstraint:[NSLayoutConstraint constraintWithItem:_fullButton
                                                                 attribute:NSLayoutAttributeLeft
                                                                 relatedBy:NSLayoutRelationEqual
-                                                                   toItem:bottomLayoutItem
+                                                                   toItem:_bottomView
                                                                 attribute:NSLayoutAttributeLeft
                                                                multiplier:1
                                                                  constant:10]];
@@ -575,19 +518,20 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
         [_bottomView addConstraint:[NSLayoutConstraint constraintWithItem:_editButton
                                                                 attribute:NSLayoutAttributeCenterX
                                                                 relatedBy:NSLayoutRelationEqual
-                                                                   toItem:bottomLayoutItem
+                                                                   toItem:_bottomView
                                                                 attribute:NSLayoutAttributeCenterX
                                                                multiplier:1
                                                                  constant:0]];
     }
 
-  
-    [_fullButton setTitleColor:RCDynamicResourceColor(@"control_title_white_color",@"photoPreview_original_normal_text", @"0x999999")
+    [_sendButton setTitleColor:RCResourceColor(@"photoPreview_send_normal", @"0x0099ff")
                       forState:UIControlStateNormal];
-    [_fullButton setTitleColor:RCDynamicResourceColor(@"control_title_white_color",@"photoPreview_original_selected_text", @"0xffffff")
+    [_fullButton setTitleColor:RCResourceColor(@"photoPreview_original_normal_text", @"0x999999")
+                      forState:UIControlStateNormal];
+    [_fullButton setTitleColor:RCResourceColor(@"photoPreview_original_selected_text", @"0xffffff")
                       forState:UIControlStateSelected];
-    [_fullButton setImage:RCDynamicImage(@"photo_preview_uncheck_img",@"unselected_full") forState:UIControlStateNormal];
-    [_fullButton setImage:RCDynamicImage(@"photo_preview_check_img",@"selected_full") forState:UIControlStateSelected];
+    [_fullButton setImage:RCResourceImage(@"unselected_full") forState:UIControlStateNormal];
+    [_fullButton setImage:RCResourceImage(@"selected_full") forState:UIControlStateSelected];
     _fullButton.imageEdgeInsets = UIEdgeInsetsMake(5, 0, 5, 0);
     [self.bottomView setNeedsUpdateConstraints];
     [self.bottomView updateConstraintsIfNeeded];
@@ -677,8 +621,6 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.selectedArr.count && self.bottomView) {
             self.sendButton.enabled = YES;
-            [self.sendButton setBackgroundColor:RCDynamicColor(@"primary_color", @"0x00000000", @"0x00000000")];
-
             if ([RCKitUtility isRTL]) {
                 [self.sendButton setTitle:[NSString stringWithFormat:@"(%lu) %@", (unsigned long)self.selectedArr.count, RCLocalizedString(@"Send")] forState:(UIControlStateNormal)];
             } else {
@@ -686,8 +628,6 @@ static NSString *const videoCellReuseIdentifier = @"VideoPreviewCell";
             }
         } else {
             self.sendButton.enabled = NO;
-            [self.sendButton setBackgroundColor:RCDynamicColor(@"disabled_color", @"0x00000000", @"0x00000000")];
-
             [self.sendButton setTitle:RCLocalizedString(@"Send") forState:(UIControlStateNormal)];
         }
     });

@@ -51,7 +51,6 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.mapView = [[MKMapView alloc] initWithFrame:self.view.bounds];
-    self.mapView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:self.mapView];
     self.annotation =
         [[RCLocationViewControllerAnnotation alloc] initWithLocation:self.location locationName:self.locationName];
@@ -82,7 +81,7 @@
     MKAnnotationView *pinAnnotationView = (MKAnnotationView *)[mapView dequeueReusableAnnotationViewWithIdentifier:pinAnnotationIdentifier];
     if (!pinAnnotationView) {
         pinAnnotationView = [[MKAnnotationView alloc] initWithAnnotation:annotation reuseIdentifier:pinAnnotationIdentifier];
-        pinAnnotationView.image = RCDynamicImage(@"location_map_annotation_img", @"map_annotation");
+        pinAnnotationView.image = RCResourceImage(@"map_annotation");
         pinAnnotationView.canShowCallout = YES;
     }
     return pinAnnotationView;

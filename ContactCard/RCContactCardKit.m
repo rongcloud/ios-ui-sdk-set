@@ -23,15 +23,14 @@
 }
 
 - (void)popupSendContactCardView:(RCCCUserInfo *)cardUserInfo targetUserInfo:(RCCCUserInfo *)targetUserInfo {
-    UIWindow *window = [RCKitUtility getKeyWindow];
-    RCSendCardMessageView *sendCardView = [[RCSendCardMessageView alloc] initWithFrame:window.bounds ConversationType:ConversationType_PRIVATE targetId:targetUserInfo.userId];
+    RCSendCardMessageView *sendCardView = [[RCSendCardMessageView alloc] initWithFrame:[[UIScreen mainScreen] bounds] ConversationType:ConversationType_PRIVATE targetId:targetUserInfo.userId];
     RCUserInfo *userInfo = [RCUserInfo new];
     userInfo.userId = cardUserInfo.userId;
     userInfo.name = cardUserInfo.name;
     userInfo.portraitUri = cardUserInfo.portraitUri;
     sendCardView.cardUserInfo = userInfo;
     sendCardView.targetUserInfo = targetUserInfo;
-    [window addSubview:sendCardView];
+    [[RCKitUtility getKeyWindow] addSubview:sendCardView];
 }
 
 /**
@@ -48,8 +47,7 @@
                         targetId:(NSString *)targetId
                 conversationType:(RCConversationType)conversationType
                 destructDuration:(NSInteger)destructDuration {
-    UIWindow *window = [RCKitUtility getKeyWindow];
-    RCSendCardMessageView *sendCardView = [[RCSendCardMessageView alloc] initWithFrame:window.bounds ConversationType:conversationType targetId:targetId];
+    RCSendCardMessageView *sendCardView = [[RCSendCardMessageView alloc] initWithFrame:[[UIScreen mainScreen] bounds] ConversationType:conversationType targetId:targetId];
     RCUserInfo *userInfo = [RCUserInfo new];
     userInfo.userId = cardUserInfo.userId;
     userInfo.name = cardUserInfo.name;
@@ -59,19 +57,18 @@
     sendCardView.targetId = targetId;
     sendCardView.conversationType = conversationType;
     sendCardView.destructDuration = destructDuration;
-    [window addSubview:sendCardView];
+    [[RCKitUtility getKeyWindow] addSubview:sendCardView];
 }
 
 - (void)popupSendContactCardView:(RCCCUserInfo *)cardUserInfo targetGroupInfo:(RCCCGroupInfo *)targetGroupInfo {
-    UIWindow *window = [RCKitUtility getKeyWindow];
-    RCSendCardMessageView *sendCardView = [[RCSendCardMessageView alloc] initWithFrame:window.bounds ConversationType:ConversationType_GROUP targetId:targetGroupInfo.groupId];
+    RCSendCardMessageView *sendCardView = [[RCSendCardMessageView alloc] initWithFrame:[[UIScreen mainScreen] bounds] ConversationType:ConversationType_GROUP targetId:targetGroupInfo.groupId];
     RCUserInfo *userInfo = [RCUserInfo new];
     userInfo.userId = cardUserInfo.userId;
     userInfo.name = cardUserInfo.name;
     userInfo.portraitUri = cardUserInfo.portraitUri;
     sendCardView.cardUserInfo = userInfo;
     sendCardView.targetgroupInfo = targetGroupInfo;
-    [window addSubview:sendCardView];
+    [[RCKitUtility getKeyWindow] addSubview:sendCardView];
 }
 
 @end

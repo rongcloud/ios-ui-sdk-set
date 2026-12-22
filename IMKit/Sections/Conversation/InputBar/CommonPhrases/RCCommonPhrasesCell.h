@@ -12,7 +12,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface RCCommonPhrasesCell : RCBaseTableViewCell
 
-+ (CGFloat)heightForCommonPhrasesCell:(NSString *)text width:(CGFloat)width;
++ (CGFloat)heightForCommonPhrasesCell:(NSString *)text;
 
 - (void)setLableText:(NSString *)lableText;
 

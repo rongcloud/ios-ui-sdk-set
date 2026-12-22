@@ -25,8 +25,6 @@
 
 @property (nonatomic, strong) UIActivityIndicatorView *indicatorView;
 
-@property (nonatomic, strong) UILongPressGestureRecognizer *longPressRecognizer;
-
 @end
 
 @implementation RCSightCollectionViewCell
@@ -37,24 +35,14 @@
     self.messageModel = model;
     Class playerType = NSClassFromString(@"RCSightPlayerController");
     if (playerType) {
-        if (self.playerController != model.playerController) {
-            if (self.playerController.view.superview == self.contentView) {
-                [self.playerController.view removeFromSuperview];
-            }
-            [self.longPressRecognizer.view removeGestureRecognizer:self.longPressRecognizer];
-        }
         self.playerController = model.playerController;
         self.playerController.delegate = self;
         self.playerController.autoPlay = YES;
-        if (self.playerController.view.superview != self.contentView) {
-            [self.contentView addSubview:self.playerController.view];
-            [self strechToSuperview:self.playerController.view];
-        }
-        if (!self.longPressRecognizer) {
-            self.longPressRecognizer =
-                [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressed:)];
-        }
-        [self.playerController.view addGestureRecognizer:self.longPressRecognizer];
+        [self.contentView addSubview:self.playerController.view];
+        [self strechToSuperview:self.playerController.view];
+        UILongPressGestureRecognizer *longPress =
+            [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressed:)];
+        [self.playerController.view addGestureRecognizer:longPress];
     }
     self.label.text = [NSString stringWithFormat:@"%ld", model.message.messageId];
 }
@@ -144,14 +132,11 @@
 }
 
 - (void)longPressed:(id)sender {
-    if (self.playerController.view.superview != self.contentView) {
-        return;
-    }
     RCSightMessage *sightMessage = (RCSightMessage *)self.messageModel.message.content;
     NSString *localPath = nil;
-    if (sightMessage.localPath && [[NSFileManager defaultManager] fileExistsAtPath:sightMessage.localPath]) {
+    if (sightMessage.localPath != nil && sightMessage.localPath.length > 0) {
         localPath = sightMessage.localPath;
-    } else if (sightMessage.sightUrl && sightMessage.sightUrl.length > 0) {
+    } else if (sightMessage.sightUrl != nil && sightMessage.sightUrl.length > 0) {
         localPath = [RCFileUtility getSightCachePath:sightMessage.sightUrl];
     } else {
         RCLogV(@"LocalPath and sightUrl are nil");

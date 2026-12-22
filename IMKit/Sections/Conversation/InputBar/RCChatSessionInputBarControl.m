@@ -23,13 +23,8 @@
 #import "RCInputContainerView+internal.h"
 #import "RCSightViewController+imkit.h"
 #import "RCLocationPickerViewController+imkit.h"
-#import "RCConversationContainerViewController.h"
-#import <CoreLocation/CoreLocation.h>
-#import <objc/runtime.h>
 #import "RCSemanticContext.h"
 #import "RCBaseButton.h"
-#import "RCMenuController.h"
-#import "RCInputKeyboardManager.h"
 //单个cell的高度是70（RCPlaginBoardCellSize）*2 + 上下padding的高度14*2 ＋
 //上下两个图标之间的padding
 #define Height_EmojBoardView 223.5f
@@ -49,45 +44,6 @@
 
 NSString *const RCKitKeyboardWillShowNotification = @"RCKitKeyboardWillShowNotification";
 
-static NSInteger const RCKitDefaultMessageInputLimit = 5000;
-static NSInteger const RCKitConfiguredMessageInputLimit = 1500;
-
-static NSInteger RCKitMessageInputLimit(void) {
-    return [[RCCoreClient sharedCoreClient] getAppSettings].message_size_limit > 0 ? RCKitConfiguredMessageInputLimit
-                                                                                   : RCKitDefaultMessageInputLimit;
-}
-
-static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSString *replacementText) {
-    NSString *currentText = textView.text ?: @"";
-    if (range.location > currentText.length || range.length > currentText.length - range.location) {
-        return NO;
-    }
-    NSString *updatedText = [currentText stringByReplacingCharactersInRange:range withString:replacementText ?: @""];
-    return updatedText.length <= RCKitMessageInputLimit();
-}
-
-@protocol RCInputLocationSelectionReceiver <NSObject>
-- (void)locationPicker:(id)picker didSelectLocation:(CLLocationCoordinate2D)location
-          locationName:(NSString *)locationName mapScreenShot:(UIImage *)mapScreenShot;
-@end
-
-@interface RCInputLocationSelectionDelegate : NSObject
-@property (nonatomic, weak) id<RCInputLocationSelectionReceiver> receiver;
-@end
-
-@implementation RCInputLocationSelectionDelegate
-- (void)locationPickerDidDismiss:(id)picker withSelectedLocation:(CLLocationCoordinate2D)location
-                   locationName:(NSString *)locationName mapScreenShot:(UIImage *)mapScreenShot {
-    [self.receiver locationPicker:picker didSelectLocation:location locationName:locationName mapScreenShot:mapScreenShot];
-}
-
-// 兼容尚未提供关闭完成回调的 LocationKit。
-- (void)locationPicker:(id)picker didSelectLocation:(CLLocationCoordinate2D)location
-          locationName:(NSString *)locationName mapScreenShot:(UIImage *)mapScreenShot {
-    [self.receiver locationPicker:picker didSelectLocation:location locationName:locationName mapScreenShot:mapScreenShot];
-}
-@end
-
 @interface RCChatSessionInputBarControl () <RCEmojiViewDelegate, RCPluginBoardViewDelegate, UINavigationControllerDelegate,
     UIImagePickerControllerDelegate, RCAlbumListViewControllerDelegate,
     RCFileSelectorViewControllerDelegate, RCSelectingUserDataSource,
@@ -95,7 +51,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     RCMenuContainerViewDelegate>
 
 @property (nonatomic) CGRect keyboardFrame;
-@property (nonatomic, strong) RCInputLocationSelectionDelegate *locationSelectionDelegate;
 
 @property (nonatomic) BOOL isContainViewAppeared;
 
@@ -145,7 +100,7 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
 }
 
 - (void)rcinit {
-    self.backgroundColor = RCDynamicColor(@"clear_color", @"0xF5F6F9", @"0x1c1c1c");
+    self.backgroundColor = RCDYCOLOR(0xF5F6F9, 0x1c1c1c);
     self.keyboardFrame = CGRectZero;
     self.isNew = 0;
     [self addBottomAreaView];
@@ -293,28 +248,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
         RCLocationPickerViewController *picker = [[locationPickType alloc] init];
         picker.conversationType = self.conversationType;
         picker.targetId = self.targetId;
-        SEL locationPickerSelector = NSSelectorFromString(@"locationPicker:didSelectLocation:locationName:mapScreenShot:");
-        if ([self.delegate respondsToSelector:locationPickerSelector] &&
-            [picker respondsToSelector:@selector(setDelegate:)]) {
-            id selectionDelegate = self.delegate;
-            Class conversationClass = NSClassFromString(@"RCConversationViewController");
-            SEL dismissedSelector = NSSelectorFromString(@"locationPickerDidDismiss:withSelectedLocation:locationName:mapScreenShot:");
-            // 仅为容器中的默认实现接入新回调，客户重写的旧回调仍保持关闭前执行。
-            if ([selectionDelegate isKindOfClass:conversationClass] &&
-                [RCConversationContainerViewController containerForViewController:selectionDelegate] &&
-                ![selectionDelegate respondsToSelector:dismissedSelector] &&
-                class_getMethodImplementation([selectionDelegate class], locationPickerSelector) ==
-                    class_getMethodImplementation(conversationClass, locationPickerSelector)) {
-                RCInputLocationSelectionDelegate *adapter = [RCInputLocationSelectionDelegate new];
-                adapter.receiver = selectionDelegate;
-                self.locationSelectionDelegate = adapter;
-                selectionDelegate = adapter;
-            }
-            [(id)picker setDelegate:selectionDelegate];
-        } else if ([self.delegate respondsToSelector:NSSelectorFromString(@"locationPickerDidDismiss:withSelectedLocation:locationName:mapScreenShot:")] &&
-                   [picker respondsToSelector:@selector(setDelegate:)]) {
-            [(id)picker setDelegate:(id)self.delegate];
-        }
         RCBaseNavigationController *rootVC = [[RCBaseNavigationController alloc] initWithRootViewController:picker];
         [self.delegate presentViewController:rootVC functionTag:PLUGIN_BOARD_ITEM_LOCATION_TAG];
     }
@@ -376,6 +309,9 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     if (_isNew == 0) {
         [self animationLayoutBottomBarWithStatus:KBottomBarDefaultStatus animated:NO];
     }
+    if (self.currentBottomBarStatus == KBottomBarKeyboardStatus) {
+        [self animationLayoutBottomBarWithStatus:KBottomBarKeyboardStatus animated:NO];
+    }
 }
 
 - (void)containerViewDidAppear {
@@ -384,9 +320,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
          (self.currentBottomBarStatus == KBottomBarDefaultStatus && _isNew == 0) ||
          self.currentBottomBarStatus == KBottomBarDestructStatus)) {
         [self changeTextViewHeight:self.inputTextView.text];
-    }
-    if (self.currentBottomBarStatus == KBottomBarKeyboardStatus) {
-        [self animationLayoutBottomBarWithStatus:KBottomBarKeyboardStatus animated:NO];
     }
     _isNew = 1;
 }
@@ -441,21 +374,7 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     }
 }
 
-- (void)clearInputData {
-    self.inputTextView.text = @"";
-    [self.mentionedRangeInfoList removeAllObjects];
-}
-
 #pragma mark - RCVoiceRecordControlDelegate
-- (UIView *)presentationViewForVoiceRecordControl:(RCVoiceRecordControl *)voiceRecordControl {
-    for (UIResponder *responder = self.nextResponder; responder; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:UIViewController.class]) {
-            return ((UIViewController *)responder).view;
-        }
-    }
-    return self.superview;
-}
-
 - (BOOL)recordWillBegin{
     if ([self.delegate respondsToSelector:@selector(recordWillBegin)]) {
         RCLogF(@"recordWillBegin:==============> %d", [self.delegate recordWillBegin]);
@@ -552,10 +471,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
         return NO;
     }
 
-    if (!RCKitCanApplyTextChange(inputTextView, range, text)) {
-        return NO;
-    }
-
     BOOL shouldUseDefaultChangeText = [self willUpdateInputTextMetionedInfo:text range:range];
     return shouldUseDefaultChangeText;
 }
@@ -576,40 +491,31 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
 #pragma mark -  RCEmojiViewDelegate
 - (void)didTouchEmojiView:(RCEmojiBoardView *)emojiView touchedEmoji:(NSString *)string {
     if (nil == string) {
-        NSRange range = NSMakeRange(self.inputTextView.selectedRange.location - 1, 1);
+        [self.inputTextView deleteBackward];
+        NSRange range = NSMakeRange(self.inputTextView.selectedRange.location, string.length);
         if (self.delegate &&
             [self.delegate respondsToSelector:@selector(inputTextView:shouldChangeTextInRange:replacementText:)]) {
             [self.delegate inputTextView:self.inputTextView shouldChangeTextInRange:range replacementText:string];
         }
-        // 处理 @ 信息
-        if ([self.inputTextView.delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)]) {
-            BOOL shouldChange = [self.inputTextView.delegate textView:self.inputTextView shouldChangeTextInRange:range replacementText:string];
-            if (shouldChange) {
-                [self.inputTextView deleteBackward];
-            }
-        }
     } else {
         NSString *replaceString = string;
-        NSInteger cursorPosition;
-        if (self.inputTextView.selectedTextRange) {
-            cursorPosition = self.inputTextView.selectedRange.location;
-        } else {
-            cursorPosition = 0;
-        }
-        if (cursorPosition > self.inputTextView.textStorage.length) {
-            cursorPosition = self.inputTextView.textStorage.length;
-        }
-        if (RCKitCanApplyTextChange(self.inputTextView, NSMakeRange(cursorPosition, 0), replaceString)) {
+        if (replaceString.length < 5000) {
             NSMutableAttributedString *attStr = [[NSMutableAttributedString alloc] initWithString:replaceString];
             [attStr addAttribute:NSFontAttributeName
                            value:self.inputTextView.font
                            range:NSMakeRange(0, replaceString.length)];
-            UIColor *foreColor = RCDynamicColor(@"text_primary_color", @"0x000000", @"0xffffffcc");
-            if (foreColor) {
-                [attStr addAttribute:NSForegroundColorAttributeName
-                               value:foreColor
-                               range:NSMakeRange(0, replaceString.length)];
+            [attStr addAttribute:NSForegroundColorAttributeName
+                           value:[RCKitUtility generateDynamicColor:HEXCOLOR(0x000000) darkColor:RCMASKCOLOR(0xffffff, 0.8)]
+                           range:NSMakeRange(0, replaceString.length)];
+            NSInteger cursorPosition;
+            if (self.inputTextView.selectedTextRange) {
+                cursorPosition = self.inputTextView.selectedRange.location;
+            } else {
+                cursorPosition = 0;
             }
+            //获取光标位置
+            if (cursorPosition > self.inputTextView.textStorage.length)
+                cursorPosition = self.inputTextView.textStorage.length;
             [self.inputTextView.textStorage insertAttributedString:attStr atIndex:cursorPosition];
             //输入表情触发文本框变化，更新@信息的range
             if ([self.inputTextView.delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)]) {
@@ -798,11 +704,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
                                                object:nil];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(rcInputBar_didReceiveKeyboardWillChangeFrameNotification:)
-                                                 name:UIKeyboardWillChangeFrameNotification
-                                               object:nil];
-
-    [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(rcInputBar_didReceiveKeyboardWillHideNotification:)
                                                  name:UIKeyboardWillHideNotification
                                                object:nil];
@@ -818,9 +719,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
 
 - (void)rcInputBar_didReceiveKeyboardWillShowNotification:(NSNotification *)notification {
     DebugLog(@"%s", __FUNCTION__);
-    if (self.isHidden) {
-        return;
-    }
     if (@available(iOS 15.0, *)) {
         UIApplicationState state = [UIApplication sharedApplication].applicationState;
         if (state == UIApplicationStateBackground) {
@@ -834,7 +732,7 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
         NSDictionary *userInfo = [notification userInfo];
         CGRect keyboardBeginFrame = [userInfo[UIKeyboardFrameBeginUserInfoKey] CGRectValue];
         CGRect keyboardEndFrame = [userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-        if (!CGRectEqualToRect(keyboardBeginFrame, keyboardEndFrame) || self.inputContainerView.currentBottomBarStatus != KBottomBarKeyboardStatus) {
+        if (!CGRectEqualToRect(keyboardBeginFrame, keyboardEndFrame)) {
             UIViewAnimationCurve animationCurve = [userInfo[UIKeyboardAnimationCurveUserInfoKey] integerValue];
             NSInteger animationCurveOption = (animationCurve << 16);
             
@@ -871,32 +769,10 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
         [[UIMenuController sharedMenuController] setMenuItems:nil];
         [UIMenuController sharedMenuController].menuVisible = NO;
     }
-    [[RCMenuController sharedMenuController] hideMenuAnimated:NO];
-
-}
-
-- (void)rcInputBar_didReceiveKeyboardWillChangeFrameNotification:(NSNotification *)notification {
-    if (self.isHidden || !self.inputTextView.isFirstResponder ||
-        !self.inputContainerView.textViewBeginEditing || self.currentBottomBarStatus != KBottomBarKeyboardStatus) {
-        return;
-    }
-    CGRect frame = [notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-    if (CGRectEqualToRect(self.keyboardFrame, frame)) {
-        return;
-    }
-    self.keyboardFrame = frame;
-    UIViewAnimationCurve curve = [notification.userInfo[UIKeyboardAnimationCurveUserInfoKey] integerValue];
-    NSTimeInterval duration = [notification.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
-    [UIView animateWithDuration:duration delay:0 options:(curve << 16) animations:^{
-        [self animationLayoutBottomBarWithStatus:KBottomBarKeyboardStatus animated:NO];
-    } completion:nil];
 }
 
 - (void)rcInputBar_didReceiveKeyboardWillHideNotification:(NSNotification *)notification {
     DebugLog(@"%s", __FUNCTION__);
-    if (self.isHidden) {
-        return;
-    }
     if (self.currentBottomBarStatus == KBottomBarKeyboardStatus) {
         [self animationLayoutBottomBarWithStatus:KBottomBarDefaultStatus animated:NO];
     }
@@ -934,7 +810,8 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     if (!_commonPhrasesView) {
         _commonPhrasesView =
             [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, RC_CommonPhrasesView_Height)];
-        _commonPhrasesView.backgroundColor = RCDynamicColor(@"clear_color", @"0xf5f5f5", @"0x1c1c1c");
+        _commonPhrasesView.backgroundColor =
+            [RCKitUtility generateDynamicColor:RGBCOLOR(245, 245, 245) darkColor:HEXCOLOR(0x1c1c1c)];
         [_commonPhrasesView addSubview:self.commonPhrasesButton];
     }
     return _commonPhrasesView;
@@ -942,12 +819,12 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
 
 - (RCBaseButton *)commonPhrasesButton {
     if (!_commonPhrasesButton) {
-        CGRect rect = CGRectMake(16, 5, 66, 30);
+        CGRect rect = CGRectMake(16, 10, 66, 25);
         if ([RCKitUtility isRTL]) {
-            rect = CGRectMake(self.bounds.size.width-16-66, 5, 66, 30);
+            rect = CGRectMake(self.bounds.size.width-16-66, 10, 66, 25);
         }
         _commonPhrasesButton = [[RCBaseButton alloc] initWithFrame:rect];
-        _commonPhrasesButton.backgroundColor = RCDynamicColor(@"common_background_color", @"0xffffff", @"0x1a1a1a");
+        _commonPhrasesButton.backgroundColor = RCDYCOLOR(0xffffff, 0x1a1a1a);
         [_commonPhrasesButton.titleLabel setFont:[[RCKitConfig defaultConfig].font fontOfAnnotationLevel]];
         [_commonPhrasesButton setTitle:RCLocalizedString(@"common_phrases")
                               forState:UIControlStateNormal];
@@ -955,11 +832,13 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
         [_commonPhrasesButton addTarget:self
                                  action:@selector(commonPhrasesButtonAction:)
                        forControlEvents:UIControlEventTouchUpInside];
-        _commonPhrasesButton.layer.cornerRadius = 6;
-        UIColor *borderColor = RCDynamicColor(@"clear_color", @"0x979797", @"0x8080804c");
-        _commonPhrasesButton.layer.borderColor = borderColor.CGColor;
+        _commonPhrasesButton.layer.cornerRadius = 12.5f;
+        _commonPhrasesButton.layer.borderColor =
+            [RCKitUtility generateDynamicColor:RGBCOLOR(151, 151, 151)
+                                           darkColor:[HEXCOLOR(0x808080) colorWithAlphaComponent:0.3]]
+                .CGColor;
         _commonPhrasesButton.layer.borderWidth = 0.5f; //设置边框颜色
-        [_commonPhrasesButton setTitleColor:RCDynamicColor(@"text_primary_color", @"0x000000", @"0xffffff") forState:(UIControlStateNormal)];
+        [_commonPhrasesButton setTitleColor:RCDYCOLOR(0x000000, 0xffffff) forState:(UIControlStateNormal)];
     }
     return _commonPhrasesButton;
 }
@@ -1006,6 +885,18 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
 
         return;
     }
+    //接口向后兼容--]]
+
+    RCUserListViewController *userListVC = [[RCUserListViewController alloc] init];
+    userListVC.selectedBlock = selectedBlock;
+    userListVC.cancelBlock = cancelBlock;
+    userListVC.dataSource = self;
+    userListVC.navigationTitle = RCLocalizedString(@"SelectMentionedUser");
+    userListVC.maxSelectedUserNumber = 1;
+    RCBaseNavigationController *rootVC = [[RCBaseNavigationController alloc] initWithRootViewController:userListVC];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.delegate presentViewController:rootVC functionTag:INPUT_MENTIONED_SELECT_TAG];
+    });
 }
 
 - (BOOL)willUpdateInputTextMetionedInfo:(NSString *)text range:(NSRange)range{
@@ -1023,8 +914,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
                 if (range.length == 1 && (mentionedRange.location + mentionedRange.length == range.location + 1)) {
                     shouldUseDefaultChangeText = NO;
                     [self.inputTextView.textStorage deleteCharactersInRange:mentionedRange];
-                    // 修改 textStorage 不会触发 inputTextViewDidChange, 需要手动调用
-                    [self inputTextViewDidChange:self.inputTextView];
                     range.location = range.location - mentionedRange.length + 1;
                     range.length = 0;
                     self.inputTextView.selectedRange = NSMakeRange(mentionedRange.location, 0);
@@ -1126,24 +1015,14 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
             changeRangeLength = [insertContent length] + 1;
         }
 
-        if (!RCKitCanApplyTextChange(self.inputTextView, NSMakeRange(cursorPosition, 0), insertContent)) {
-            return;
-        }
-
         NSMutableAttributedString *attStr = [[NSMutableAttributedString alloc] initWithString:insertContent];
         [attStr addAttribute:NSFontAttributeName
                        value:self.inputTextView.font
                        range:NSMakeRange(0, insertContent.length)];
-        UIColor *foreColor = RCDynamicColor(@"text_primary_color", @"0x000000", @"0xffffffcc");
-        if (foreColor) {
-            [attStr addAttribute:NSForegroundColorAttributeName
-                           value:foreColor
-                           range:NSMakeRange(0, insertContent.length)];
-        }
-     
+        [attStr addAttribute:NSForegroundColorAttributeName
+                       value:[RCKitUtility generateDynamicColor:HEXCOLOR(0x000000) darkColor:RCMASKCOLOR(0xffffff, 0.8)]
+                       range:NSMakeRange(0, insertContent.length)];
         [self.inputTextView.textStorage insertAttributedString:attStr atIndex:cursorPosition];
-        // 修改 textStorage 不会触发 inputTextViewDidChange, 需要手动调用
-        [self inputTextViewDidChange:self.inputTextView];
         self.inputTextView.selectedRange = NSMakeRange(cursorPosition + insertContent.length, 0);
         [self updateAllMentionedRangeInfo:cursorPosition length:insertContent.length];
 
@@ -1169,13 +1048,8 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
         self.menuContainerView.hidden = YES;
         self.inputContainerView.hidden = NO;
     }
-    NSString *iconName = @"inputbar_keyboard";
-    NSString *iconKey = @"conversation_input_bar_keyboard_img";
-    if (self.menuContainerView.hidden) {
-        iconName = @"pub_menu";
-        iconKey = @"conversation_input_bar_pub_menu_img";
-    }
-    [self.pubSwitchButton setImage:RCDynamicImage(iconKey, iconName)
+
+    [self.pubSwitchButton setImage:RCResourceImage(self.menuContainerView.hidden ? @"pub_menu" : @"inputbar_keyboard")
                           forState:UIControlStateNormal];
     [self didTouchPubSwitchButton:_inputContainerView.hidden];
     [self dismissPublicServiceMenuPopupView];
@@ -1192,16 +1066,14 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
 }
 
 - (float)getBoardViewBottomOriginY {
-    UIView *containerView = self.containerView ?: self.superview;
-    return CGRectGetMaxY(containerView.bounds) - [self getSafeAreaExtraBottomHeight];
+    float gap = (RC_IOS_SYSTEM_VERSION_LESS_THAN(@"7.0")) ? 64 : 0;
+    gap += [self getSafeAreaExtraBottomHeight];
+    return IS_HOTSPOT_CONNECTED ? [UIScreen mainScreen].bounds.size.height - gap - 20
+                                : [UIScreen mainScreen].bounds.size.height - gap;
 }
 
 - (float)getSafeAreaExtraBottomHeight {
-    if (@available(iOS 11.0, *)) {
-        UIView *containerView = self.containerView ?: self.superview;
-        return containerView.safeAreaInsets.bottom;
-    }
-    return 0;
+    return [RCKitUtility getWindowSafeAreaInsets].bottom;
 }
 
 - (void)openDestructAlbum {
@@ -1251,17 +1123,20 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     CGRect chatInputBarRect = self.frame;
     float bottomY = [self getBoardViewBottomOriginY];
     switch (bottomBarStatus) {
-        case KBottomBarDestructStatus:
         case KBottomBarDefaultStatus: {
             [self hiddenEmojiBoardView:YES pluginBoardView:YES commonPhrasesListView:YES];
             chatInputBarRect.origin.y = bottomY - self.bounds.size.height;
         } break;
         case KBottomBarKeyboardStatus: {
             [self hiddenEmojiBoardView:YES pluginBoardView:YES commonPhrasesListView:YES];
-            CGFloat occlusion = [RCInputKeyboardManager bottomOcclusionForKeyboardFrame:self.keyboardFrame
-                                                                                inView:self.containerView];
-            CGFloat displacement = MAX(0, occlusion - [self getSafeAreaExtraBottomHeight]);
-            chatInputBarRect.origin.y = bottomY - self.bounds.size.height - displacement;
+            //bottomY里面已经去掉了屏幕底部安全距离
+            if (self.keyboardFrame.size.height > 0) {
+                //手机系统键盘弹起时，键盘的高度也包含了屏幕底部安全距离，相当于减掉了两次屏幕底部安全距离，需要再加回去
+                chatInputBarRect.origin.y = bottomY - self.bounds.size.height - self.keyboardFrame.size.height + [self getSafeAreaExtraBottomHeight];
+            }else{
+               //使用外接键盘时手机系统键盘并未弹起
+                chatInputBarRect.origin.y = bottomY - self.bounds.size.height;
+            }
         } break;
         case KBottomBarPluginStatus: {
             [self pluginBoardView];
@@ -1301,21 +1176,21 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
         if (self.emojiBoardView) {
         [self.emojiBoardView setHidden:hiddenEmojiBoardView];
         if (!hiddenEmojiBoardView) {
-            self.emojiBoardView.frame = CGRectMake(CGRectGetMinX(self.frame), [self getBoardViewBottomOriginY] - Height_EmojBoardView, CGRectGetWidth(self.bounds), Height_EmojBoardView);
+            self.emojiBoardView.frame = CGRectMake(0, [self getBoardViewBottomOriginY] - Height_EmojBoardView, self.containerView.bounds.size.width, Height_EmojBoardView);
         }
     }
     if (self.commonPhrasesListView) {
         [self.commonPhrasesListView setHidden:hiddenCommonPhrasesListView];
         if (!hiddenCommonPhrasesListView) {
-            self.commonPhrasesListView.frame = CGRectMake(CGRectGetMinX(self.frame), [self getBoardViewBottomOriginY] - Height_CommonPhrasesView,
-                                                          CGRectGetWidth(self.bounds), Height_CommonPhrasesView);
+            self.commonPhrasesListView.frame = CGRectMake(0, [self getBoardViewBottomOriginY] - Height_CommonPhrasesView,
+                                                          self.containerView.bounds.size.width, Height_CommonPhrasesView);
         }
     }
     if (self.pluginBoardView) {
         [self.pluginBoardView setHidden:hiddenPluginBoardView];
         if (!hiddenPluginBoardView) {
-            self.pluginBoardView.frame = CGRectMake(CGRectGetMinX(self.frame), [self getBoardViewBottomOriginY] - Height_PluginBoardView,
-                                                    CGRectGetWidth(self.bounds), Height_PluginBoardView);
+            self.pluginBoardView.frame = CGRectMake(0, [self getBoardViewBottomOriginY] - Height_PluginBoardView,
+                                                    self.containerView.bounds.size.width, Height_PluginBoardView);
         }
     }
 
@@ -1371,9 +1246,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
 }
 
 - (void)updateSubviewsLayout{
-    CGFloat bottom = [self getSafeAreaExtraBottomHeight];
-    self.safeAreaView.frame = CGRectMake(0, CGRectGetMaxY(self.containerView.bounds) - bottom,
-                                        CGRectGetWidth(self.containerView.bounds), bottom);
     CGRect containerViewFrame;
     if (self.commonPhrasesSource.count > 0 && (self.conversationType == ConversationType_PRIVATE || self.conversationType == ConversationType_GROUP)) {
         containerViewFrame = CGRectMake(0, RC_CommonPhrasesView_Height, self.bounds.size.width,
@@ -1447,7 +1319,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     if (!_inputContainerView) {
         _inputContainerView = [[RCInputContainerView alloc] initWithFrame:self.bounds];
         _inputContainerView.delegate = self;
-        _inputContainerView.backgroundColor = RCDynamicColor(@"common_background_color", @"0x00000000", @"0x00000000");
     }
     return _inputContainerView;
 }
@@ -1474,7 +1345,7 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
 
 - (UIView *)newLine {
     UIView *line = [UIView new];
-    line.backgroundColor = RCDynamicColor(@"line_background_color", @"0xe3e5e6", @"0x2f2f2f");
+    line.backgroundColor = [RCKitUtility generateDynamicColor:HEXCOLOR(0xe3e5e6) darkColor:HEXCOLOR(0x2f2f2f)];
     return line;
 }
 
@@ -1510,21 +1381,21 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
                                      Height_PluginBoardView)];
 
         //添加底部多功能栏功能，可以根据需求自定义
-        [_pluginBoardView insertItem:RCDynamicImage(@"conversation_plugin_item_picture_img",@"plugin_item_picture")
-                    highlightedImage:RCDynamicImage(@"conversation_plugin_item_picture_highlighted_img",@"plugin_item_picture_highlighted")
+        [_pluginBoardView insertItem:RCResourceImage(@"plugin_item_picture")
+                    highlightedImage:RCResourceImage(@"plugin_item_picture_highlighted")
                                title:RCLocalizedString(@"Photos")
                              atIndex:0
                                  tag:PLUGIN_BOARD_ITEM_ALBUM_TAG];
         
-        [_pluginBoardView insertItem:RCDynamicImage(@"conversation_plugin_item_camera_img",@"plugin_item_camera")
-                    highlightedImage:RCDynamicImage(@"conversation_plugin_item_camera_highlighted_img",@"plugin_item_camera_highlighted")
+        [_pluginBoardView insertItem:RCResourceImage(@"plugin_item_camera")
+                    highlightedImage:RCResourceImage(@"plugin_item_camera_highlighted")
                                title:RCLocalizedString(@"Camera")
                              atIndex:1
                                  tag:PLUGIN_BOARD_ITEM_CAMERA_TAG];
 
         if (self.conversationType == ConversationType_PRIVATE) {
-            [_pluginBoardView insertItem:RCDynamicImage(@"conversation_plugin_item_destruct_img",@"plugin_item_burn")
-                        highlightedImage:RCDynamicImage(@"conversation_plugin_item_destruct_highlighted_img",@"plugin_item_burn_highlighted")
+            [_pluginBoardView insertItem:RCResourceImage(@"plugin_item_burn")
+                        highlightedImage:RCResourceImage(@"plugin_item_burn_highlighted")
                                    title:RCLocalizedString(@"Burn_After_Read")
                                  atIndex:3
                                      tag:PLUGIN_BOARD_ITEM_DESTRUCT_TAG];
@@ -1579,9 +1450,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
                         [self.mentionedRangeInfoList addObject:mentionedInfo];
                     }
                 }
-                if ([self.delegate respondsToSelector:@selector(didSetDraft:)]) {
-                    [self.delegate didSetDraft:draftDict];
-                }
             }
         }
 
@@ -1594,13 +1462,6 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     if (draft.length > 0) {
         NSMutableDictionary *dataDict = [NSMutableDictionary new];
         [dataDict setObject:draft forKey:@"draftContent"];
-
-        if ([self.dataSource respondsToSelector:@selector(getDraftExtraInfo)]) {
-            NSDictionary *dict = [self.dataSource getDraftExtraInfo];
-            if ([dict isKindOfClass:[NSDictionary class]]) {
-                [dataDict addEntriesFromDictionary:dict];
-            }
-        }
 
         NSMutableArray *mentionedRangeInfoList = [NSMutableArray new];
         for (RCMentionedStringRangeInfo *mentionedInfo in self.mentionedRangeInfoList) {
@@ -1656,7 +1517,7 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     if (!_pubSwitchButton) {
         _pubSwitchButton = [[RCButton alloc] initWithFrame:CGRectZero];
         [_pubSwitchButton setFrame:CGRectMake(0, 0, SwitchButtonWidth, self.inputBarHeight)];
-        [_pubSwitchButton setImage:RCDynamicImage(@"conversation_input_bar_keyboard_img",@"inputbar_keyboard") forState:UIControlStateNormal];
+        [_pubSwitchButton setImage:RCResourceImage(@"inputbar_keyboard") forState:UIControlStateNormal];
         _pubSwitchButton.contentEdgeInsets = UIEdgeInsetsMake(8, 5, 8, 5);
         [_pubSwitchButton addTarget:self
                              action:@selector(pubSwitchValueChanged)
@@ -1674,7 +1535,7 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     if (!_robotSwitchButton) {
         _robotSwitchButton = [[RCButton alloc] initWithFrame:CGRectZero];
         [_robotSwitchButton setFrame:CGRectMake(0, 0, SwitchButtonWidth, self.inputBarHeight)];
-        [_robotSwitchButton setImage:RCDynamicImage(@"conversation_input_bar_cs_switch_img", @"custom_service_switch_to_admin")
+        [_robotSwitchButton setImage:RCResourceImage(@"custom_service_switch_to_admin")
                             forState:UIControlStateNormal];
         [_robotSwitchButton addTarget:self
                                action:@selector(onRobotSwitch:)
@@ -1697,7 +1558,7 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     if (!_topLineLayer) {
         CALayer *layer = [CALayer layer];
         layer.frame = CGRectMake(0, 0, self.frame.size.width, 0.5);
-        layer.backgroundColor = RCDynamicColor(@"clear_color", @"0xe3e5e6", @"0x2f2f2f").CGColor;
+        layer.backgroundColor = RCDYCOLOR(0xe3e5e6, 0x2f2f2f).CGColor;
         _topLineLayer = layer;
     }
     return _topLineLayer;
@@ -1708,7 +1569,7 @@ static BOOL RCKitCanApplyTextChange(UITextView *textView, NSRange range, NSStrin
     if (bottom > 0) {
         UIView * bottomAreaView= [[UIView alloc] initWithFrame:CGRectMake(0, self.containerView.bounds.size.height - bottom,
                                                                           self.containerView.bounds.size.width, bottom)];
-        bottomAreaView.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xF8F8F8", @"0x0b0b0c");
+        bottomAreaView.backgroundColor = RCDYCOLOR(0xF8F8F8, 0x0b0b0c);
         self.safeAreaView = bottomAreaView;
         [self.containerView addSubview:bottomAreaView];
     }

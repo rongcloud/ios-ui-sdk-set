@@ -19,7 +19,6 @@
 @property (nonatomic, strong) RCImageMessageProgressView *progressView;
 @property(nonatomic, strong) UILabel *labFailed;
 @property(nonatomic, strong) UIImageView *imgFailed;
-@property(nonatomic, assign) CGSize previousLayoutSize;
 @end
 
 @implementation RCImagePreviewCell
@@ -34,10 +33,9 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     self.scrollView.frame = self.bounds;
-    if (!CGSizeEqualToSize(self.bounds.size, self.previousLayoutSize)) {
-        [self resetSubviews];
-    }
-    [self.progressView setCenter:CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds))];
+    [self resetSubviews];
+    [self.scrollView setContentSize:CGSizeMake(self.previewImageView.frame.size.width, self.previewImageView.frame.size.height)];
+    [self.progressView setCenter:CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2)];
 }
 
 #pragma mark - Public Methods
@@ -73,10 +71,8 @@
 }
 
 - (void)resetSubviews {
-    self.previousLayoutSize = self.bounds.size;
     [self.scrollView setZoomScale:1.0 animated:NO];
     [self resizeSubviews];
-    self.scrollView.contentSize = self.previewImageView.frame.size;
 }
 
 #pragma mark - UIScrollViewDelegate
@@ -141,7 +137,7 @@
     if (!_labFailed) {
         UILabel *failLabel = [[UILabel alloc] init];
         failLabel.textAlignment = NSTextAlignmentCenter;
-        failLabel.textColor = RCDynamicColor(@"text_secondary_color", @"0x999999", @"0x999999");
+        failLabel.textColor = HEXCOLOR(0x999999);
         _labFailed = failLabel;
     }
     return _labFailed;
@@ -163,13 +159,13 @@
         [self.progressView setHidden:YES];
     }
     if ([imageUrl hasPrefix:@"http"]) {
-        self.imgFailed.image = RCDynamicImage(@"conversation_msg_cell_image_broken_img", @"broken");
+        self.imgFailed.image = RCResourceImage(@"broken");
         self.imgFailed.frame = CGRectMake(0, 0, 81, 60);
         self.imgFailed.center = CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2);
         self.labFailed.frame = CGRectMake(self.frame.size.width / 2 - 75, self.frame.size.height / 2 + 44, 150, 30);
         self.labFailed.text = RCLocalizedString(@"ImageLoadFailed");
     } else {
-        self.imgFailed.image = RCDynamicImage(@"image_preview_exclamation_img", @"exclamation");
+        self.imgFailed.image = RCResourceImage(@"exclamation");
         self.imgFailed.frame = CGRectMake(0, 0, 71, 71);
         self.imgFailed.center = CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2);
         self.labFailed.frame = CGRectMake(self.frame.size.width / 2 - 75, self.frame.size.height / 2 + 49.5, 150, 30);
@@ -203,8 +199,8 @@
 }
 
 - (void)resizeSubviews {
-    CGFloat width = CGRectGetWidth(self.bounds);
-    CGFloat height = CGRectGetHeight(self.bounds);
+    CGFloat width = self.frame.size.width;
+    CGFloat height = self.frame.size.height;
     UIImage *image = self.previewImageView.image;
     CGFloat imageWidth = image.size.width;
     CGFloat imageHeight = image.size.height;
@@ -332,7 +328,7 @@
         _progressView =
             [[RCImageMessageProgressView alloc] initWithFrame:CGRectMake(0, 0, 135, 135)];
         _progressView.label.hidden = YES;
-        _progressView.indicatorView.color = RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000");
+        _progressView.indicatorView.color = [UIColor blackColor];
         _progressView.backgroundColor = [UIColor clearColor];
         [_progressView setCenter:CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2)];
         _progressView.userInteractionEnabled = NO;

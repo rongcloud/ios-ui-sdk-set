@@ -11,6 +11,7 @@
 #import "RCStickerDataManager.h"
 #import "RCStickerUtility.h"
 #import "RongStickerAdaptiveHeader.h"
+#define ScreenWidth [UIScreen mainScreen].bounds.size.width
 
 @interface RCStickerPackageView () <RCStickerDownloadViewDelegate>
 
@@ -27,7 +28,7 @@
 @implementation RCStickerPackageView
 
 - (instancetype)initWithPackageConfig:(RCStickerPackageConfig *)packageConfig {
-    self = [super initWithFrame:CGRectZero];
+    self = [super initWithFrame:CGRectMake(0, 0, ScreenWidth, 186)];
     if (self) {
         self.packageConfig = packageConfig;
         [self initialize];
@@ -36,10 +37,19 @@
 }
 
 - (void)initialize {
-    self.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xf5f6f9", @"0x1c1c1c");
+    self.backgroundColor = RCDYCOLOR(0xf5f6f9, 0x1c1c1c);
     [self addSubview:self.coverView];
     [self addSubview:self.nameLabel];
     [self addSubview:self.downloadView];
+    self.coverView.frame = CGRectMake(34, 23, 164, 140);
+    CGFloat originX = self.frame.size.width - 150;
+    if (self.frame.size.width < 375) {
+        originX = originX + 25;
+        self.coverView.frame = CGRectMake(17, 23, 164, 140);
+    }
+    self.nameLabel.frame = CGRectMake(originX, 48, 100, 34);
+    self.downloadView.frame = CGRectMake(originX, CGRectGetMaxY(self.nameLabel.frame) + 28, 100, 32);
+
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(packageDownloading:)
                                                  name:RCStickersDownloadingNotification
@@ -50,21 +60,6 @@
                                                object:nil];
 
     [self configSubView];
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-
-    CGFloat width = CGRectGetWidth(self.bounds);
-    BOOL compactLayout = width < 375;
-    self.coverView.frame = CGRectMake(compactLayout ? 17 : 34, 23, 164, 140);
-    CGFloat originX = width - (compactLayout ? 125 : 150);
-    CGRect nameFrame = CGRectMake(originX, 48, 100, 34);
-    CGRect downloadFrame = CGRectMake(originX, CGRectGetMaxY(nameFrame) + 28, 100, 32);
-    self.nameLabel.bounds = (CGRect){CGPointZero, nameFrame.size};
-    self.nameLabel.center = CGPointMake(CGRectGetMidX(nameFrame), CGRectGetMidY(nameFrame));
-    self.downloadView.bounds = (CGRect){CGPointZero, downloadFrame.size};
-    self.downloadView.center = CGPointMake(CGRectGetMidX(downloadFrame), CGRectGetMidY(downloadFrame));
 }
 
 - (void)configSubView {
@@ -151,7 +146,7 @@
 - (UILabel *)nameLabel {
     if (_nameLabel == nil) {
         _nameLabel = [[UILabel alloc] init];
-        _nameLabel.textColor = RCDynamicColor(@"text_primary_color", @"0x333333", @"0x9f9f9f");
+        _nameLabel.textColor = RCDYCOLOR(0x333333, 0x9f9f9f);
         _nameLabel.font = [UIFont systemFontOfSize:22];
         _nameLabel.textAlignment = NSTextAlignmentLeft;
     }

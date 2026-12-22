@@ -18,6 +18,9 @@
 #import "RCMBProgressHUD.h"
 #import "RCBaseButton.h"
 
+#define WIDTH ((SCREEN_WIDTH - 20) / 4)
+#define SIZE CGSizeMake(WIDTH, WIDTH)
+
 static NSString *const reuseIdentifier = @"Cell";
 
 @interface RCPhotosPickerController () <UICollectionViewDelegateFlowLayout, PHPhotoLibraryChangeObserver,RCPhotoPickerCollectCellDelegate>
@@ -44,7 +47,7 @@ static NSString *const reuseIdentifier = @"Cell";
     if (self) {
         self.assetArray = [NSMutableArray new];
         self.selectedAssets = [NSMutableArray new];
-        self.collectionView.backgroundColor = RCDynamicColor(@"common_background_color", @"0xffffff", @"0x000000");
+        self.collectionView.backgroundColor = RCDYCOLOR(0xffffff, 0x000000);
         [[PHPhotoLibrary sharedPhotoLibrary] registerChangeObserver:self];
     }
     return self;
@@ -53,12 +56,11 @@ static NSString *const reuseIdentifier = @"Cell";
 + (instancetype)imagePickerViewController {
     UICollectionViewFlowLayout *flowLayout = [[UICollectionViewFlowLayout alloc] init];
     flowLayout.scrollDirection = UICollectionViewScrollDirectionVertical;
+    flowLayout.itemSize = CGSizeMake(WIDTH, WIDTH);
     flowLayout.minimumLineSpacing = 4;
     flowLayout.minimumInteritemSpacing = 4;
     flowLayout.sectionInset = UIEdgeInsetsMake(4, 4, 1, 4);
-    if (@available(iOS 11.0, *)) {
-        flowLayout.sectionInsetReference = UICollectionViewFlowLayoutSectionInsetFromSafeArea;
-    }
+    flowLayout.footerReferenceSize = CGSizeMake(SCREEN_WIDTH, 49);
     RCPhotosPickerController *pickerViewController =
     [[RCPhotosPickerController alloc] initWithCollectionViewLayout:flowLayout];
     return pickerViewController;
@@ -93,61 +95,6 @@ static NSString *const reuseIdentifier = @"Cell";
     }
     self.collectionView.alpha = self.disableFirstAppear?1:0;
     [self.collectionView reloadData];
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xF3F6F9", @"0x191A1F");
-    self.collectionView.backgroundColor = RCDynamicColor(@"common_background_color", @"0xFFFFFF", @"0x2D2D32");
-    self.previousPreheatRect = CGRectZero;
-    
-    if (RC_IOS_SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"7.0")) {
-        self.extendedLayoutIncludesOpaqueBars = YES;
-    }
-    [self.collectionView registerClass:[RCPhotoPickerCollectCell class] forCellWithReuseIdentifier:reuseIdentifier];
-    
-    [self setNaviItem];
-    [self createTopView];
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    UICollectionViewFlowLayout *layout = (UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;
-    UIEdgeInsets safeInsets = UIEdgeInsetsZero;
-    UIEdgeInsets contentInsets = self.collectionView.contentInset;
-    if (@available(iOS 11.0, *)) {
-        safeInsets = self.collectionView.safeAreaInsets;
-        contentInsets = self.collectionView.adjustedContentInset;
-    }
-    // Flow layout 同时遵守安全区和内容边距，四列宽度使用相同的有效边界。
-    CGFloat leftInset = MAX(safeInsets.left + layout.sectionInset.left, contentInsets.left);
-    CGFloat rightInset = MAX(safeInsets.right + layout.sectionInset.right, contentInsets.right);
-    CGFloat width = self.collectionView.bounds.size.width - leftInset - rightInset;
-    CGFloat itemWidth = floor((width - layout.minimumInteritemSpacing * 3) / 4);
-    if (itemWidth <= 0) {
-        return;
-    }
-    CGSize itemSize = CGSizeMake(itemWidth, itemWidth);
-    CGSize footerSize = CGSizeMake(width, 49);
-    if (!CGSizeEqualToSize(layout.itemSize, itemSize) || !CGSizeEqualToSize(layout.footerReferenceSize, footerSize)) {
-        layout.itemSize = itemSize;
-        layout.footerReferenceSize = footerSize;
-        [layout invalidateLayout];
-    }
-    CGFloat scale = self.collectionView.traitCollection.displayScale;
-    CGSize thumbnailSize = CGSizeMake(itemWidth * scale, itemWidth * scale);
-    if (!CGSizeEqualToSize(self.thumbnailSize, thumbnailSize)) {
-        [self.cachingImageManager stopCachingImagesForAllAssets];
-        self.thumbnailSize = thumbnailSize;
-        self.previousPreheatRect = CGRectZero;
-        [self updateCachedAssets];
-    }
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    [self updateCachedAssets];
-    
     if (!self.disableFirstAppear) {
         dispatch_async(dispatch_get_main_queue(), ^{
             CGSize size = self.collectionView.frame.size;
@@ -160,6 +107,38 @@ static NSString *const reuseIdentifier = @"Cell";
         });
         self.disableFirstAppear = YES;
     }
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor whiteColor];
+    self.previousPreheatRect = CGRectZero;
+    CGFloat scale = [UIScreen mainScreen].scale;
+    self.thumbnailSize = (CGSize){WIDTH * scale, WIDTH * scale};
+    
+    if (RC_IOS_SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"7.0")) {
+        self.extendedLayoutIncludesOpaqueBars = YES;
+    }
+    [self.collectionView registerClass:[RCPhotoPickerCollectCell class] forCellWithReuseIdentifier:reuseIdentifier];
+    
+    [self setNaviItem];
+    [self createTopView];
+}
+
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    CGRect statusBarRect = [[UIApplication sharedApplication] statusBarFrame];
+    int shouldBeSubtractionHeight = 0;
+    if (statusBarRect.size.height == 40) {
+        shouldBeSubtractionHeight = 20;
+    }
+    CGFloat height = 49 + [self getSafeAreaExtraBottomHeight];
+    _toolBar.frame = CGRectMake(0, SCREEN_HEIGHT - shouldBeSubtractionHeight - height, SCREEN_WIDTH, height);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self updateCachedAssets];
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -396,43 +375,34 @@ static NSString *const reuseIdentifier = @"Cell";
 }
 
 - (void)setNaviItem{
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-    btn.titleLabel.font = [[RCKitConfig defaultConfig].font fontOfSecondLevel];
-    UIColor *color = RCDynamicResourceColor(@"primary_color", @"photoPicker_cancel", @"0x0099ff");
-    [btn setTitleColor:color forState:UIControlStateNormal];
-    [btn addTarget:self
-            action:@selector(dismissCurrentModelViewController)
-  forControlEvents:UIControlEventTouchUpInside];
-    [btn setTitle:RCLocalizedString(@"Cancel") forState:UIControlStateNormal];
-    [btn sizeToFit];
-    UIBarButtonItem *rightItem = [[UIBarButtonItem alloc] initWithCustomView:btn];
+    UIView *rightBarView = [[UIView alloc] init];
+    rightBarView.frame = CGRectMake(0, 0, 80, 40);
+    UILabel *doneTitleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 80, 40)];
+    doneTitleLabel.text = RCLocalizedString(@"Cancel");
+    if([RCKitUtility isRTL]){
+        doneTitleLabel.textAlignment = NSTextAlignmentLeft;
+    }else{
+        doneTitleLabel.textAlignment = NSTextAlignmentRight;
+    }
+    doneTitleLabel.font = [[RCKitConfig defaultConfig].font fontOfSecondLevel];
+    doneTitleLabel.textColor = [RCKitUtility
+                                generateDynamicColor:RCResourceColor(@"photoPicker_cancel", @"0x0099ff")
+                                darkColor:RCResourceColor(@"photoPicker_cancel", @"0x0099ff")];
+    [rightBarView addSubview:doneTitleLabel];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissCurrentModelViewController)];
+    [rightBarView addGestureRecognizer:tap];
+    UIBarButtonItem *rightItem = [[UIBarButtonItem alloc] initWithCustomView:rightBarView];
     [self.navigationItem setRightBarButtonItem:rightItem];
 }
 
 - (void)createTopView {
-    _toolBar = [[UIView alloc] initWithFrame:CGRectZero];
-    _toolBar.translatesAutoresizingMaskIntoConstraints = NO;
-    _toolBar.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xF3F6F9", @"0x191A1F");
+    CGFloat height = 49 + [self getSafeAreaExtraBottomHeight];
+    _toolBar = [[UIView alloc] initWithFrame:CGRectMake(0, SCREEN_HEIGHT - height, SCREEN_WIDTH, height)];
+    _toolBar.backgroundColor = RCDYCOLOR(0xffffff, 0x000000);
     [self.view addSubview:_toolBar];
-    NSLayoutYAxisAnchor *bottomAnchor = self.view.bottomAnchor;
-    id toolbarLayoutItem = _toolBar;
-    if (@available(iOS 11.0, *)) {
-        bottomAnchor = self.view.safeAreaLayoutGuide.bottomAnchor;
-        toolbarLayoutItem = _toolBar.safeAreaLayoutGuide;
-    }
-    // 背景延伸到底边，按钮区域保持在当前页面的安全区内。
-    [NSLayoutConstraint activateConstraints:@[
-        [_toolBar.leftAnchor constraintEqualToAnchor:self.view.leftAnchor],
-        [_toolBar.rightAnchor constraintEqualToAnchor:self.view.rightAnchor],
-        [_toolBar.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [_toolBar.topAnchor constraintEqualToAnchor:bottomAnchor constant:-49]
-    ]];
     
     // add button for bottom bar
     _btnSend = [[RCBaseButton alloc] init];
-    _btnSend.layer.cornerRadius = 5.0f;
-    _btnSend.contentEdgeInsets = UIEdgeInsetsMake(5, 12, 5, 12);
-
     [_btnSend setTitle:RCLocalizedString(@"Send") forState:UIControlStateNormal];
     [_btnSend addTarget:self action:@selector(btnSendCliced:) forControlEvents:UIControlEventTouchUpInside];
     _btnSend.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
@@ -465,7 +435,7 @@ static NSString *const reuseIdentifier = @"Cell";
         [_toolBar addConstraint:[NSLayoutConstraint constraintWithItem:_previewBtn
                                                              attribute:NSLayoutAttributeRight
                                                              relatedBy:NSLayoutRelationEqual
-                                                                toItem:toolbarLayoutItem
+                                                                toItem:_toolBar
                                                              attribute:NSLayoutAttributeRight
                                                             multiplier:1
                                                               constant:-10]];
@@ -473,7 +443,7 @@ static NSString *const reuseIdentifier = @"Cell";
         [_toolBar addConstraint:[NSLayoutConstraint constraintWithItem:_btnSend
                                                              attribute:NSLayoutAttributeLeft
                                                              relatedBy:NSLayoutRelationEqual
-                                                                toItem:toolbarLayoutItem
+                                                                toItem:_toolBar
                                                              attribute:NSLayoutAttributeLeft
                                                             multiplier:1
                                                               constant:10]];
@@ -496,7 +466,7 @@ static NSString *const reuseIdentifier = @"Cell";
         [_toolBar addConstraint:[NSLayoutConstraint constraintWithItem:_btnSend
                                                              attribute:NSLayoutAttributeRight
                                                              relatedBy:NSLayoutRelationEqual
-                                                                toItem:toolbarLayoutItem
+                                                                toItem:_toolBar
                                                              attribute:NSLayoutAttributeRight
                                                             multiplier:1
                                                               constant:-10]];
@@ -504,41 +474,34 @@ static NSString *const reuseIdentifier = @"Cell";
         [_toolBar addConstraint:[NSLayoutConstraint constraintWithItem:_previewBtn
                                                              attribute:NSLayoutAttributeLeft
                                                              relatedBy:NSLayoutRelationEqual
-                                                                toItem:toolbarLayoutItem
+                                                                toItem:_toolBar
                                                              attribute:NSLayoutAttributeLeft
                                                             multiplier:1
                                                               constant:10]];
     }
     
-    [_btnSend setTitleColor:RCDynamicResourceColor(@"control_title_white_color",@"photoPicker_send_disable", @"0x9fcdfd")
+    [_btnSend setTitleColor:RCResourceColor(@"photoPicker_send_disable", @"0x9fcdfd")
                    forState:UIControlStateDisabled];
-    [_btnSend setTitleColor:RCDynamicResourceColor(@"control_title_white_color",@"photoPicker_send_normal", @"0x0099ff")
+    [_btnSend setTitleColor:RCResourceColor(@"photoPicker_send_normal", @"0x0099ff")
                    forState:UIControlStateNormal];
-    [_btnSend setBackgroundColor:RCDynamicColor(@"disabled_color", @"0x00000000", @"0x00000000")];
     [self.btnSend setEnabled:NO];
-    [_previewBtn setTitleColor:RCDynamicResourceColor(@"text_secondary_color", @"photoPreview_send_disable", @"0x959595")
+    [_previewBtn setTitleColor:RCResourceColor(@"photoPicker_preview_disable", @"0x959595")
                       forState:UIControlStateDisabled];
-    UIColor *titleColor = nil;
-    if ([RCKitUtility isTraditionInnerThemes]) {
-        titleColor = [RCKitUtility
-                      generateDynamicColor:RCResourceColor(@"photoPicker_preview_normal", @"0x000000")
-                      darkColor:RCResourceColor(@"photoPicker_preview_normal_dark",
-                                                @"0xffffff")];
-    } else {
-        titleColor = RCDynamicColor(@"primary_color", @"0x000000", @"0xffffff");
-    }
-    [_previewBtn setTitleColor:titleColor forState:UIControlStateNormal];
+    [_previewBtn
+     setTitleColor:[RCKitUtility
+                    generateDynamicColor:RCResourceColor(@"photoPicker_preview_normal", @"0x000000")
+                    darkColor:RCResourceColor(@"photoPicker_preview_normal_dark",
+                                              @"0xffffff")]
+     forState:UIControlStateNormal];
     [self.previewBtn setEnabled:NO];
 }
 
 - (void)setButtonEnable {
     if (self.selectedAssets.count > 0) {
         [self.btnSend setEnabled:YES];
-        [self.btnSend setBackgroundColor:RCDynamicColor(@"primary_color", @"0x00000000", @"0x00000000")];
         [self.previewBtn setEnabled:YES];
     } else {
         [self.btnSend setEnabled:NO];
-        [self.btnSend setBackgroundColor:RCDynamicColor(@"disabled_color", @"0x00000000", @"0x00000000")];
         [self.previewBtn setEnabled:NO];
     }
 }
@@ -597,6 +560,10 @@ static NSString *const reuseIdentifier = @"Cell";
     });
 }
 
+- (float)getSafeAreaExtraBottomHeight {
+    return [RCKitUtility getWindowSafeAreaInsets].bottom;
+}
+
 #pragma mark - Helper
 - (void)updateCachedAssets {
     if (!self.isViewLoaded && !self.view.window) {
@@ -622,10 +589,8 @@ static NSString *const reuseIdentifier = @"Cell";
     imageRequestOptions.resizeMode = PHImageRequestOptionsResizeModeExact;
     imageRequestOptions.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
     
-    CGSize thumbnailSize = self.thumbnailSize;
-    if (thumbnailSize.width <= 0 || thumbnailSize.height <= 0) {
-        return;
-    }
+    CGFloat screenScale = [UIScreen mainScreen].scale;
+    CGSize thumbnailSize = (CGSize){SIZE.width * screenScale, SIZE.height * screenScale};
     [self.cachingImageManager startCachingImagesForAssets:addAssets
                                                targetSize:thumbnailSize
                                               contentMode:PHImageContentModeAspectFill

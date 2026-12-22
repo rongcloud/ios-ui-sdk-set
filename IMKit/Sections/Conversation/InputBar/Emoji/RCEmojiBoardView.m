@@ -71,8 +71,8 @@ static int rc_currentSelectIndexPage;
     if (self) {
         // Initialization code
         rc_currentSelectIndexPage = 0;
-
-        NSString *bundlePath = [RCKitUtility filePathForName:@"Emoji.plist"];
+        NSString *resourcePath = [[NSBundle mainBundle] resourcePath];
+        NSString *bundlePath = [resourcePath stringByAppendingPathComponent:@"Emoji.plist"];
         DebugLog(@"Emoji.plist > %@", bundlePath);
         self.faceEmojiArray = [[NSArray alloc] initWithContentsOfFile:bundlePath];
         self.emojiLoadedPage = 0;
@@ -80,7 +80,7 @@ static int rc_currentSelectIndexPage;
         [self generateDefaultLayoutParameters];
         lastFrameWith = self.frame.size.width;
         self.emojiBackgroundView = [[RCBaseScrollView alloc] initWithFrame:CGRectMake(0, 0, self.frame.size.width, 186)];
-        self.emojiBackgroundView.backgroundColor = RCDynamicColor(@"common_background_color", @"0xF5F6F9", @"0x1c1c1c");
+        self.emojiBackgroundView.backgroundColor = RCDYCOLOR(0xf5f6f9, 0x1c1c1c);
         self.emojiBackgroundView.pagingEnabled = YES;
         self.emojiBackgroundView.contentSize = CGSizeMake(self.emojiTotalPage * self.frame.size.width, 186);
         self.emojiBackgroundView.showsHorizontalScrollIndicator = NO;
@@ -110,20 +110,11 @@ static int rc_currentSelectIndexPage;
 
 - (void)setFrame:(CGRect)frame {
     [super setFrame:frame];
-    CGFloat widthTolerance = 8.0 * CGFLOAT_EPSILON * MAX(1.0, MAX(fabs(frame.size.width), fabs(lastFrameWith)));
-    if (fabs(frame.size.width - lastFrameWith) > widthTolerance) {
+    if (fabs(frame.size.width - lastFrameWith) >= 4) {
         lastFrameWith = frame.size.width;
     } else {
         return; //防止页面过度刷新
     }
-    CGRect scrollBounds = self.emojiBackgroundView.bounds;
-    scrollBounds.size.width = CGRectGetWidth(self.bounds);
-    self.emojiBackgroundView.bounds = scrollBounds;
-    self.emojiBackgroundView.center = CGPointMake(CGRectGetWidth(self.bounds) / 2.0,
-                                                  CGRectGetHeight(scrollBounds) / 2.0);
-    CGRect pageFrame = pageCtrl.frame;
-    pageFrame.size.width = CGRectGetWidth(self.bounds);
-    pageCtrl.frame = pageFrame;
     // 配置本页视图动态变化 ========================= 开始//
     if (_tabbarView) {
         CGRect tabbarViewFrame = _tabbarView.frame;
@@ -205,12 +196,12 @@ static int rc_currentSelectIndexPage;
     UIButton *sendButton = (UIButton *)[self viewWithTag:333];
     if (enableSend) {
         sendButton.userInteractionEnabled = YES;
-        sendButton.backgroundColor = RCDynamicColor(@"primary_color",@"0x0099ff", @"0x007Acc");
-        [sendButton setTitleColor:RCDynamicColor(@"control_title_white_color", @"0xffffff", @"0xffffff") forState:UIControlStateNormal];
+        sendButton.backgroundColor = RCDYCOLOR(0x0099ff, 0x007Acc);
+        [sendButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     } else {
         sendButton.userInteractionEnabled = NO;
-        sendButton.backgroundColor = RCDynamicColor(@"disabled_color", @"0xfafafa", @"0x0b0b0c");
-        [sendButton setTitleColor:RCDynamicColor(@"text_secondary_color",@"0x999999", @"0x505050") forState:UIControlStateNormal];
+        sendButton.backgroundColor = RCDYCOLOR(0xfafafa, 0x0b0b0c);
+        [sendButton setTitleColor:RCDYCOLOR(0x999999, 0x505050) forState:UIControlStateNormal];
     }
 }
 
@@ -271,7 +262,7 @@ static int rc_currentSelectIndexPage;
     if ([RCKitUtility isRTL]) {
         [self.emojiBackgroundView setTransform:CGAffineTransformMakeScale(-1, 1)];
     }
-    self.emojiBackgroundView.backgroundColor = RCDynamicColor(@"common_background_color", @"0xF5F6F9", @"0x1c1c1c");
+    self.emojiBackgroundView.backgroundColor = RCDYCOLOR(0xf5f6f9, 0x1c1c1c);
     self.emojiBackgroundView.pagingEnabled = YES;
     self.emojiBackgroundView.contentSize = CGSizeMake(self.emojiTotalPage * self.frame.size.width, 186);
     self.emojiBackgroundView.showsHorizontalScrollIndicator = NO;
@@ -455,7 +446,7 @@ static int rc_currentSelectIndexPage;
             frame.origin.x = self.frame.size.width - startPos_X - offset + pageIndex * self.frame.size.width;
             frame.size = CGSizeMake(RC_EMOJI_WIDTH, RC_EMOJI_WIDTH);
             deleteButton.frame = frame;
-            [deleteButton setImage:RCDynamicImage(@"conversation_msg_cell_emoji_delete_img", @"emoji_btn_delete") forState:UIControlStateNormal];
+            [deleteButton setImage:RCResourceImage(@"emoji_btn_delete") forState:UIControlStateNormal];
             deleteButton.contentEdgeInsets = UIEdgeInsetsMake(3, 0, 0, 0);
             [self.emojiBackgroundView addSubview:deleteButton];
         }
@@ -481,8 +472,6 @@ static int rc_currentSelectIndexPage;
         self.emojiColumn--;
         left = left + emojiSpanHorizontal;
     }
-    // Auto Layout 首次布局前宽度可能为零，分页容量必须保持为正才能推进加载页码。
-    self.emojiColumn = MAX(1, self.emojiColumn);
     self.emojiMaxCountPerPage = self.emojiColumn * emojiRow - 1;
     self.emojiMariginHorizontalMin = left / 2;
     self.emojiTotalPage =
@@ -492,7 +481,7 @@ static int rc_currentSelectIndexPage;
 - (void)loadCustomerEmoticonPackage {
     NSMutableArray *emojiList = [NSMutableArray array];
     if(!self.disableDefaultEmoji) {
-        UIImage *img = RCDynamicImage(@"emoji_tab_face_img", @"emoji_btn_normal");
+        UIImage *img = RCResourceImage(@"emoji_btn_normal");
         if (img) {
             [emojiList addObject:img];
         }
@@ -599,12 +588,8 @@ static int rc_currentSelectIndexPage;
 }
 
 - (float)getBoardViewBottonOriginY {
-    UIView *container = self.superview;
-    CGFloat bottomInset = 0;
-    if (@available(iOS 11.0, *)) {
-        bottomInset = container.safeAreaInsets.bottom;
-    }
-    return container ? CGRectGetMaxY(container.bounds) - bottomInset : CGRectGetMaxY(self.frame);
+    float gap = (RC_IOS_SYSTEM_VERSION_LESS_THAN(@"7.0")) ? 64 : 0;
+    return [UIScreen mainScreen].bounds.size.height - gap;
 }
 
 - (void)needReloadEmoticonTabSource:(NSNotification *)notification {
@@ -631,9 +616,8 @@ static int rc_currentSelectIndexPage;
 - (RCEmojiTabView *)tabbarView{
     if (!_tabbarView) {
         _tabbarView = [[RCEmojiTabView alloc] initWithFrame:CGRectMake(0, self.frame.size.height - 38, self.frame.size.width, 38)];
-        _tabbarView.backgroundColor = RCDynamicColor(@"auxiliary_background_2_color", @"0xffffff", @"0x1a1a1a");
+        _tabbarView.backgroundColor = RCDYCOLOR(0xffffff, 0x1a1a1a);
         _tabbarView.delegate = self;
-        _tabbarView.accessibilityLabel = @"emoji_tabbarView";
     }
     return _tabbarView;
 }
