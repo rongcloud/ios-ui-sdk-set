@@ -100,7 +100,7 @@ getOriginImageDataWithAsset:(RCAssetModel *)assetModel
 + (void)savePhotosAlbumWithImage:(UIImage *)image authorizationStatusBlock:(nullable dispatch_block_t)authorizationStatusBlock resultBlock:(nullable void (^)(BOOL success))resultBlock;
 
 /**
- *  保存gif到相册
+ *  将本地图片文件作为原始资源导入相册，不重新编码；格式支持由系统相册决定。
  *
  */
 + (void)savePhotosAlbumWithPath:(NSString *)localPath authorizationStatusBlock:(nullable dispatch_block_t)authorizationStatusBlock resultBlock:(nullable void (^)(BOOL success))resultBlock;

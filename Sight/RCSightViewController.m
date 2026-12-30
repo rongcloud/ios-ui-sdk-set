@@ -26,7 +26,12 @@
 #define AnimateDuration 0.2
 #define CommonBtnSize 44
 #define Marging 8
-#define YOffset ISX ? 28 : 8
+
+typedef NS_ENUM(NSUInteger, RCSightControlsLayoutState) {
+    RCSightControlsLayoutStateCapture,
+    RCSightControlsLayoutStatePreview,
+    RCSightControlsLayoutStateFailed
+};
 
 AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration acceleration) {
     AVCaptureVideoOrientation result;
@@ -67,6 +72,7 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 @property (nonatomic, assign) NSTimeInterval endTime;
 @property (nonatomic, assign) RCSightViewControllerCameraCaptureMode captureMode;
 @property (nonatomic, strong) CMMotionManager *motionManager;
+@property (nonatomic, assign) RCSightControlsLayoutState controlsLayoutState;
 @end
 
 @implementation RCSightViewController {
@@ -111,7 +117,7 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
         } else {
             _stillImageView.contentMode = UIViewContentModeScaleAspectFit;
         }
-        _stillImageView.backgroundColor = [UIColor blackColor];
+        _stillImageView.backgroundColor = RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000");
     }
     return _stillImageView;
 }
@@ -119,8 +125,8 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 - (RCBaseButton *)switchCameraBtn {
     if (!_switchCameraBtn) {
         _switchCameraBtn = [[RCBaseButton alloc] initWithFrame:CGRectMake(0, 0, CommonBtnSize, CommonBtnSize)];
-        [_switchCameraBtn setImage:RCResourceImage(@"sight_camera_switch") forState:UIControlStateNormal];
-        [_switchCameraBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [_switchCameraBtn setImage:RCDynamicImage(@"sight_camera_switch_img", @"sight_camera_switch") forState:UIControlStateNormal];
+        [_switchCameraBtn setTitleColor:RCDynamicColor(@"control_title_white_color", @"0xffffff", @"0xffffff") forState:UIControlStateNormal];
         _switchCameraBtn.backgroundColor = [UIColor clearColor];
         [_switchCameraBtn addTarget:self
                              action:@selector(switchCameraAction:)
@@ -132,8 +138,8 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 - (RCBaseButton *)playBtn {
     if (!_playBtn) {
         _playBtn = [[RCBaseButton alloc] initWithFrame:CGRectMake(0, 0, OKBtnSize, OKBtnSize)];
-        [_playBtn setImage:RCResourceImage(@"sight_play_btn") forState:UIControlStateNormal];
-        [_playBtn setImage:RCResourceImage(@"sight_pause_btn") forState:UIControlStateSelected];
+        [_playBtn setImage:RCDynamicImage(@"video_player_play_btn_img", @"sight_play_btn") forState:UIControlStateNormal];
+        [_playBtn setImage:RCDynamicImage(@"video_player_pause_btn_img",    @"sight_pause_btn") forState:UIControlStateSelected];
         [_playBtn addTarget:self action:@selector(playAction:) forControlEvents:UIControlEventTouchUpInside];
         _playBtn.enabled = NO;
     }
@@ -151,7 +157,8 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 - (RCBaseButton *)dismissBtn {
     if (!_dismissBtn) {
         _dismissBtn = [[RCBaseButton alloc] initWithFrame:CGRectMake(0, 0, OKBtnSize, OKBtnSize)];
-        [_dismissBtn setImage:RCResourceImage(@"sight_top_toolbar_close") forState:UIControlStateNormal];
+        [_dismissBtn setImage:RCDynamicImage(@"video_player_top_close_button_img",  @"sight_top_toolbar_close")
+                     forState:UIControlStateNormal];
         _dismissBtn.backgroundColor = [UIColor clearColor];
         [_dismissBtn addTarget:self action:@selector(dismissAction:) forControlEvents:UIControlEventTouchUpInside];
     }
@@ -161,7 +168,7 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 - (RCBaseButton *)cancelBtn {
     if (!_cancelBtn) {
         _cancelBtn = [[RCBaseButton alloc] initWithFrame:CGRectMake(0, 0, OKBtnSize, OKBtnSize)];
-        [_cancelBtn setImage:RCResourceImage(@"sight_preview_cancel") forState:UIControlStateNormal];
+        [_cancelBtn setImage:RCDynamicImage(@"video_player_cancel_btn_img", @"sight_preview_cancel") forState:UIControlStateNormal];
         [_cancelBtn addTarget:self action:@selector(cancelAction:) forControlEvents:UIControlEventTouchUpInside];
         _cancelBtn.enabled = NO;
     }
@@ -171,7 +178,7 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 - (RCBaseButton *)okBtn {
     if (!_okBtn) {
         _okBtn = [[RCBaseButton alloc] initWithFrame:CGRectMake(0, 0, OKBtnSize, OKBtnSize)];
-        [_okBtn setImage:RCResourceImage(@"sight_preview_done") forState:UIControlStateNormal];
+        [_okBtn setImage:RCDynamicImage(@"video_player_done_btn_img",   @"sight_preview_done") forState:UIControlStateNormal];
         [_okBtn addTarget:self action:@selector(okAction:) forControlEvents:UIControlEventTouchUpInside];
         _okBtn.enabled = NO;
     }
@@ -197,7 +204,7 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
         CGSize textSize = [text sizeWithAttributes:@{NSFontAttributeName : _tipsLable.font}];
         _tipsLable.frame = CGRectMake(0, 0, textSize.width, textSize.height);
         _tipsLable.text = text;
-        _tipsLable.textColor = [UIColor whiteColor];
+        _tipsLable.textColor = RCDynamicColor(@"control_title_white_color", @"0xffffff", @"0xffffff");
     }
     return _tipsLable;
 }
@@ -269,7 +276,6 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
     [RCSightExtensionModule sharedInstance].isSightCameraHolding = YES;
     [self registerNotification];
     // Do any additional setup after loading the view.
-    [self setAudioSessionCategory];
     [self.view addSubview:self.sightView];
     [self strechToSuperview:self.sightView];
 #if !(TARGET_OS_SIMULATOR)
@@ -278,9 +284,6 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
         [self.sightView showFocusBoxAnimationAtPoint:CGPointMake(0.5, 0.5)];
     }
 #endif
-    CGSize screenSize = [UIScreen mainScreen].bounds.size;
-    self.switchCameraBtn.frame =
-        CGRectMake(screenSize.width - CommonBtnSize - Marging, YOffset, CommonBtnSize, CommonBtnSize);
     [self.view addSubview:self.switchCameraBtn];
 
     [self.view addSubview:self.playerController.view];
@@ -308,22 +311,16 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
     [self.view addSubview:self.actionButton];
     [self.view addSubview:self.tipsLable];
 
-    self.actionButton.center = CGPointMake(screenSize.width / 2, screenSize.height - ActionBtnSize - BottomSpace);
     self.actionButton.accessibilityLabel = @"actionButton";
     
-    self.cancelBtn.center = self.actionButton.center;
     self.cancelBtn.accessibilityLabel = @"cancelBtn";
 
-    self.okBtn.center = self.actionButton.center;
     self.okBtn.accessibilityLabel = @"okBtn";
 
-    self.playBtn.center = self.actionButton.center;
     self.playBtn.accessibilityLabel = @"playBtn";
 
-    self.dismissBtn.frame = CGRectMake(Marging, YOffset, CommonBtnSize, CommonBtnSize);
     self.dismissBtn.accessibilityLabel = @"dismissBtn";
 
-    self.tipsLable.center = CGPointMake(screenSize.width / 2, self.actionButton.frame.origin.y - 16);
     if (RCSightViewControllerCameraCaptureModeSight == self.captureMode) {
         [self performSelector:@selector(setStatusBarHidden:) withObject:@(YES) afterDelay:0.5];
     }
@@ -353,6 +350,11 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 
     [self.motionManager startAccelerometerUpdates];
     [self setVideoOrientation];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self updateSubViewsAutolayout];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -411,19 +413,30 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 }
 
 - (void)updateSubViewsAutolayout {
-    CGSize screenSize = [UIScreen mainScreen].bounds.size;
-    self.switchCameraBtn.frame =
-        CGRectMake(screenSize.width - CommonBtnSize - Marging, YOffset, CommonBtnSize, CommonBtnSize);
-    self.actionButton.center = CGPointMake(screenSize.width / 2, screenSize.height - ActionBtnSize - BottomSpace);
-    if (self.actionButton.hidden) {
-        self.cancelBtn.center = CGPointMake(65.5, screenSize.height - ActionBtnSize - BottomSpace);
-        self.okBtn.center = CGPointMake(screenSize.width - 65.5, screenSize.height - ActionBtnSize - BottomSpace);
-    } else {
-        self.cancelBtn.center = CGPointMake(screenSize.width / 2, screenSize.height - ActionBtnSize - BottomSpace);
-        self.okBtn.center = CGPointMake(screenSize.width / 2, screenSize.height - ActionBtnSize - BottomSpace);
+    UIEdgeInsets safeAreaInsets = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        safeAreaInsets = self.view.safeAreaInsets;
     }
-    self.playBtn.center = self.actionButton.center;
-    self.tipsLable.center = CGPointMake(screenSize.width / 2, self.actionButton.frame.origin.y - 16);
+    CGRect controlsRect = UIEdgeInsetsInsetRect(self.view.bounds, safeAreaInsets);
+    CGFloat top = CGRectGetMinY(controlsRect) + Marging;
+    self.dismissBtn.frame = CGRectMake(CGRectGetMinX(controlsRect) + Marging, top, CommonBtnSize, CommonBtnSize);
+    self.switchCameraBtn.frame = CGRectMake(CGRectGetMaxX(controlsRect) - CommonBtnSize - Marging,
+                                           top, CommonBtnSize, CommonBtnSize);
+    CGPoint captureCenter = CGPointMake(CGRectGetMidX(controlsRect),
+                                       CGRectGetMaxY(controlsRect) - ActionBtnSize - BottomSpace);
+    self.actionButton.center = captureCenter;
+    self.cancelBtn.center = captureCenter;
+    self.okBtn.center = captureCenter;
+    // 取消预览时拍摄按钮要等动画结束才显示，布局状态不能由 hidden 推断。
+    if (self.controlsLayoutState != RCSightControlsLayoutStateCapture) {
+        CGPoint leadingCenter = CGPointMake(CGRectGetMinX(controlsRect) + 65.5, captureCenter.y);
+        CGPoint trailingCenter = CGPointMake(CGRectGetMaxX(controlsRect) - 65.5, captureCenter.y);
+        BOOL reverseButtons = self.controlsLayoutState == RCSightControlsLayoutStatePreview && [RCKitUtility isRTL];
+        self.cancelBtn.center = reverseButtons ? trailingCenter : leadingCenter;
+        self.okBtn.center = reverseButtons ? leadingCenter : trailingCenter;
+    }
+    self.playBtn.center = captureCenter;
+    self.tipsLable.center = CGPointMake(captureCenter.x, CGRectGetMinY(self.actionButton.frame) - 16);
 }
 
 - (void)setVideoOrientation {
@@ -548,17 +561,11 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 
 - (void)showOkCancelBtnWithAnimation:(BOOL)showPlayBtn {
     self.actionButton.hidden = YES;
+    self.controlsLayoutState = RCSightControlsLayoutStatePreview;
     [UIView animateWithDuration:AnimateDuration
                      animations:^{
-        CGSize screenSize = [UIScreen mainScreen].bounds.size;
-        if ([RCKitUtility isRTL]) {
-            self.okBtn.center = CGPointMake(65.5, screenSize.height - ActionBtnSize - BottomSpace);
-            self.cancelBtn.center = CGPointMake(screenSize.width - 65.5, screenSize.height - ActionBtnSize - BottomSpace);
-        } else {
-            self.cancelBtn.center = CGPointMake(65.5, screenSize.height - ActionBtnSize - BottomSpace);
-            self.okBtn.center = CGPointMake(screenSize.width - 65.5, screenSize.height - ActionBtnSize - BottomSpace);
-        }
-    }
+                         [self updateSubViewsAutolayout];
+                     }
         completion:^(BOOL finished) {
             self.playBtn.hidden = !showPlayBtn;
             self.cancelBtn.hidden = NO;
@@ -573,11 +580,10 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
     self.actionButton.hidden = YES;
     self.okBtn.hidden = YES;
     self.playBtn.hidden = YES;
+    self.controlsLayoutState = RCSightControlsLayoutStateFailed;
     [UIView animateWithDuration:AnimateDuration
         animations:^{
-            CGSize screenSize = [UIScreen mainScreen].bounds.size;
-            self.cancelBtn.center = CGPointMake(65.5, screenSize.height - ActionBtnSize - BottomSpace);
-            self.okBtn.center = CGPointMake(screenSize.width - 65.5, screenSize.height - ActionBtnSize - BottomSpace);
+            [self updateSubViewsAutolayout];
         }
         completion:^(BOOL finished) {
             // 录制失败 只显示取消按钮
@@ -611,20 +617,6 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
     self.tipsLable.text = tipsText;
 }
 
-- (void)setAudioSessionCategory {
-    [[AVAudioSession sharedInstance] setActive:NO error:nil];
-    //保持后台音乐播放
-    if (@available(iOS 10.0, *)) {
-        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayAndRecord
-                                         withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                                               error:nil];
-    } else {
-        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayAndRecord
-                                         withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                                               error:nil];
-    }
-}
-
 - (void)resetCapture {
 #if !(TARGET_OS_SIMULATOR)
     if (self.capturer) {
@@ -642,7 +634,6 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
 
 #pragma mark - Target action
 - (void)switchCameraAction:(UIButton *)sender {
-    [self setAudioSessionCategory];
 #if !(TARGET_OS_SIMULATOR)
     [self.capturer switchCamera];
 #endif
@@ -661,11 +652,10 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
     [self hideTipsLabel];
     self.cancelBtn.hidden = YES;
     self.okBtn.hidden = YES;
+    self.controlsLayoutState = RCSightControlsLayoutStateCapture;
     [UIView animateWithDuration:AnimateDuration
         animations:^{
-            CGSize screenSize = [UIScreen mainScreen].bounds.size;
-            self.cancelBtn.center = CGPointMake(screenSize.width / 2, screenSize.height - ActionBtnSize - BottomSpace);
-            self.okBtn.center = CGPointMake(screenSize.width / 2, screenSize.height - ActionBtnSize - BottomSpace);
+            [self updateSubViewsAutolayout];
         }
         completion:^(BOOL finished) {
             self.playBtn.hidden = NO;
@@ -678,7 +668,6 @@ AVCaptureVideoOrientation orientationBaseOnAcceleration(CMAcceleration accelerat
             [self.capturer resetAudioSession];
             [self.capturer resetSessionInput];
 #endif
-            [self setAudioSessionCategory];
             self.playerController.view.hidden = YES;
         }];
     

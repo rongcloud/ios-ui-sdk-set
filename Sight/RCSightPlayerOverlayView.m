@@ -9,8 +9,7 @@
 #import "RCSightPlayerOverlayView.h"
 #import "RongSightAdaptiveHeader.h"
 #define RCBottomViewAlignBottom ([RCKitUtility getWindowSafeAreaInsets].bottom + 54)
-#define RCTopViewAlignHeight ([RCKitUtility getWindowSafeAreaInsets].top + 66)
-#define RCCloseButtonAlignTop [RCKitUtility getWindowSafeAreaInsets].top+30
+static const CGFloat RCSightCloseButtonSize = 44;
 @interface RCSightPlayerOverlayView ()
 
 @property (nonatomic, strong) RCBaseButton *playBtn;
@@ -43,8 +42,9 @@
 - (RCBaseButton *)playBtn {
     if (!_playBtn) {
         _playBtn = [[RCBaseButton alloc] init];
-        [_playBtn setImage:RCResourceImage(@"player_start_button") forState:UIControlStateNormal];
-        [_playBtn setImage:RCResourceImage(@"player_suspend_button") forState:UIControlStateSelected];
+        [_playBtn setImage:RCDynamicImage(@"video_player_start_button_img", @"player_start_button") forState:UIControlStateNormal];
+        [_playBtn setImage:RCDynamicImage(@"video_player_suspend_button_img", @"player_suspend_button")
+                  forState:UIControlStateSelected];
         [_playBtn addTarget:self action:@selector(playAction:) forControlEvents:UIControlEventTouchUpInside];
     }
     return _playBtn;
@@ -53,7 +53,7 @@
 - (RCBaseButton *)centerPlayBtn {
     if (!_centerPlayBtn) {
         _centerPlayBtn = [[RCBaseButton alloc] initWithFrame:CGRectMake(0, 0, 63, 63)];
-        [_centerPlayBtn setImage:RCResourceImage(@"play_btn_normal") forState:UIControlStateNormal];
+        [_centerPlayBtn setImage:RCDynamicImage(@"video_player_sight_play_btn_img", @"play_btn_normal") forState:UIControlStateNormal];
         [_centerPlayBtn addTarget:self action:@selector(playAction:) forControlEvents:UIControlEventTouchUpInside];
     }
     return _centerPlayBtn;
@@ -62,7 +62,7 @@
 - (RCBaseButton *)closeBtn {
     if (!_closeBtn) {
         _closeBtn = [[RCBaseButton alloc] init];
-        [_closeBtn setImage:RCResourceImage(@"sight_top_toolbar_close") forState:UIControlStateNormal];
+        [_closeBtn setImage:RCDynamicImage(@"video_player_top_close_button_img", @"sight_top_toolbar_close") forState:UIControlStateNormal];
         [_closeBtn addTarget:self action:@selector(closeAction:) forControlEvents:UIControlEventTouchUpInside];
     }
     return _closeBtn;
@@ -71,7 +71,7 @@
 - (UISlider *)slider {
     if (!_slider) {
         _slider = [[UISlider alloc] init];
-        [_slider setThumbImage:RCResourceImage(@"player_slider_pan") forState:UIControlStateNormal];
+        [_slider setThumbImage:RCDynamicImage(@"video_player_top_slider_pan_img", @"player_slider_pan") forState:UIControlStateNormal];
         [_slider addTarget:self action:@selector(sliderValueChanged:) forControlEvents:UIControlEventValueChanged];
         [_slider addTarget:self
                       action:@selector(sliderUpInside)
@@ -89,7 +89,7 @@
 - (UILabel *)currentTimeLab {
     if (!_currentTimeLab) {
         _currentTimeLab = [[UILabel alloc] init];
-        _currentTimeLab.textColor = [UIColor whiteColor];
+        _currentTimeLab.textColor = RCDynamicColor(@"control_title_white_color", @"0xffffff", @"0xffffff");
         _currentTimeLab.text = @"00:00";
         _currentTimeLab.accessibilityLabel = @"currentTimeLab";
     }
@@ -106,7 +106,7 @@
 - (UILabel *)durationTimeLabel {
     if (!_durationTimeLabel) {
         _durationTimeLabel = [[UILabel alloc] init];
-        _durationTimeLabel.textColor = [UIColor whiteColor];
+        _durationTimeLabel.textColor = RCDynamicColor(@"control_title_white_color", @"0xffffff", @"0xffffff");
         _durationTimeLabel.text = @"--:--";
     }
     return _durationTimeLabel;
@@ -116,17 +116,17 @@
     if (!_topView) {
         _topView = [[RCBaseView alloc] init];
         RCBaseImageView *backgroudView = [[RCBaseImageView alloc] init];
-        backgroudView.image = RCResourceImage(@"player_shadow_top");
+        backgroudView.image = RCDynamicImage(@"video_player_top_shadow_img", @"player_shadow_top");
         [_topView addSubview:backgroudView];
-        self.topHeightConstraint = [self constrainView:_topView toSize:RCTopViewAlignHeight direction:CCSightLayoutDirectionVertical];
+        self.topHeightConstraint = [self constrainView:_topView toSize:0 direction:CCSightLayoutDirectionVertical];
         [self strechToSuperview:backgroudView];
         [_topView addSubview:self.closeBtn];
         [_topView addSubview:self.extraButton];
-        [self constrainView:self.closeBtn toSize:44 direction:CCSightLayoutDirectionHorizontal];
-        [self constrainView:self.closeBtn toSize:44 direction:CCSightLayoutDirectionVertical];
+        [self constrainView:self.closeBtn toSize:RCSightCloseButtonSize direction:CCSightLayoutDirectionHorizontal];
+        [self constrainView:self.closeBtn toSize:RCSightCloseButtonSize direction:CCSightLayoutDirectionVertical];
         [self constraintAlignSuperView:self.closeBtn alignSpace:20
                              AlignMent:CCSightLayoutAlignLeading];
-        self.closeYConstraint = [self constraintAlignSuperView:self.closeBtn alignSpace:RCCloseButtonAlignTop AlignMent:CCSightLayoutAlignTop];
+        self.closeYConstraint = [self constraintAlignSuperView:self.closeBtn alignSpace:0 AlignMent:CCSightLayoutAlignTop];
 
         [self constrainView:self.extraButton toSize:44 direction:CCSightLayoutDirectionHorizontal];
         [self constrainView:self.extraButton toSize:44 direction:CCSightLayoutDirectionVertical];
@@ -149,7 +149,7 @@
         [self constraintAlignSuperView:contentView alignSpace:ISX ? 24 : 0 AlignMent:CCSightLayoutAlignBottom];
 
         RCBaseImageView *backgroudView = [[RCBaseImageView alloc] init];
-        backgroudView.image = RCResourceImage(@"player_shadow_bottom");
+        backgroudView.image = RCDynamicImage(@"video_player_bottom_shadow_img", @"player_shadow_bottom");
         [contentView addSubview:backgroudView];
         [self strechToSuperview:backgroudView];
         [self constrainView:_bottomView toSize:RCBottomViewAlignBottom direction:CCSightLayoutDirectionVertical];
@@ -200,7 +200,7 @@
 - (void)setUp {
     self.backgroundColor = [UIColor clearColor];
     self.thumbnailView = [[RCBaseImageView alloc] init];
-    self.thumbnailView.backgroundColor = [UIColor blackColor];
+    self.thumbnailView.backgroundColor = RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000");
     self.thumbnailView.userInteractionEnabled = YES;
     self.thumbnailView.contentMode = UIViewContentModeScaleAspectFit;
     [self addSubview:self.thumbnailView];
@@ -211,7 +211,7 @@
 
     [self installHorizontalFlexibleConstraintsForView:self.topView];
     self.topYConstraint =
-        [self constraintAlignSuperView:self.topView alignSpace:-RCTopViewAlignHeight AlignMent:CCSightLayoutAlignTop];
+        [self constraintAlignSuperView:self.topView alignSpace:0 AlignMent:CCSightLayoutAlignTop];
 
     [self installHorizontalFlexibleConstraintsForView:self.bottomView];
     self.bottomConstraint =
@@ -234,6 +234,30 @@
     [self addGestureRecognizer:tapGesture];
 }
 
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self updateTopBarLayout];
+}
+
+- (void)setControlsHidden:(BOOL)controlsHidden {
+    _controlsHidden = controlsHidden;
+    [self updateTopBarLayout];
+}
+
+- (void)updateTopBarLayout {
+    CGFloat topInset;
+    if (@available(iOS 11.0, *)) {
+        topInset = self.safeAreaInsets.top;
+    } else {
+        topInset = [RCKitUtility getWindowSafeAreaInsets].top;
+    }
+    CGFloat buttonTop = topInset + 30;
+    CGFloat barHeight = buttonTop + RCSightCloseButtonSize;
+    self.closeYConstraint.constant = buttonTop;
+    self.topHeightConstraint.constant = barHeight;
+    self.topYConstraint.constant = self.controlsHidden ? -barHeight : 0;
+}
+
 - (void)dealloc{
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
@@ -250,13 +274,10 @@
     if (interfaceOrientation == UIDeviceOrientationLandscapeLeft || interfaceOrientation == UIDeviceOrientationLandscapeRight || interfaceOrientation == UIDeviceOrientationPortrait){
         //屏幕旋转后视图变化
         [UIView animateWithDuration:0.3 animations:^{
-            self.closeYConstraint.constant = RCCloseButtonAlignTop;
-            self.topHeightConstraint.constant = RCTopViewAlignHeight;
+            [self updateTopBarLayout];
             if (self.controlsHidden) {
-                self.topYConstraint.constant = -RCTopViewAlignHeight;
                 self.bottomConstraint.constant = -RCBottomViewAlignBottom;
             } else {
-                self.topYConstraint.constant = 0;
                 if (![self.delegate prefersBottomBarHidden]) {
                     self.bottomConstraint.constant = 0;
                 }
@@ -438,7 +459,7 @@ typedef NS_ENUM(NSInteger, CCSightLayoutDirection) {
 - (void)animatedHideControls {
     [UIView animateWithDuration:0.3
                      animations:^{
-                         self.topYConstraint.constant = -RCTopViewAlignHeight;
+                         self.controlsHidden = YES;
                          self.bottomConstraint.constant = -RCBottomViewAlignBottom;
                          [self layoutIfNeeded];
                      }];
@@ -483,11 +504,9 @@ typedef NS_ENUM(NSInteger, CCSightLayoutAlignMent) {
         return;
     }
     if (hidden) {
-        self.topYConstraint.constant = -RCTopViewAlignHeight;
         self.bottomConstraint.constant = -RCBottomViewAlignBottom;
         self.controlsHidden = YES;
     } else {
-        self.topYConstraint.constant = 0;
         if (self.centerPlayBtn.hidden) {
             self.bottomConstraint.constant = 0;
         }
@@ -506,17 +525,14 @@ typedef NS_ENUM(NSInteger, CCSightLayoutAlignMent) {
     [UIView animateWithDuration:0.3
         animations:^{
             if (!self.controlsHidden) {
-                self.topYConstraint.constant = -RCTopViewAlignHeight;
                 self.bottomConstraint.constant = -RCBottomViewAlignBottom;
             } else {
-                self.topYConstraint.constant = 0;
-                self.closeYConstraint.constant = RCCloseButtonAlignTop;
                 if (![self.delegate prefersBottomBarHidden]) {
                     self.bottomConstraint.constant = 0;
                 }
             }
-            [self layoutIfNeeded];
             self.controlsHidden = !self.controlsHidden;
+            [self layoutIfNeeded];
         }
         completion:^(BOOL finished) {
             if (self.bottomConstraint.constant < 0) {
@@ -537,7 +553,7 @@ typedef NS_ENUM(NSInteger, CCSightLayoutAlignMent) {
         duration = 0;
     }
     NSInteger currentSeconds = round(time);
-    NSInteger durationSeconds = round(duration);
+    NSInteger durationSeconds = floor(duration);
     self.durationTimeLabel.text = [self formatSeconds:durationSeconds];
     self.currentTimeLab.text = [self formatSeconds:currentSeconds];
     self.slider.minimumValue = 0.0f;

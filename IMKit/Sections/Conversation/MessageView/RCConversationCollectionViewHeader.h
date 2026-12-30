@@ -10,6 +10,8 @@
 
 @interface RCConversationCollectionViewHeader : UICollectionReusableView
 
+- (CGPoint)indicatorCenterForSize:(CGSize)size;
+
 - (void)startAnimating;
 
 - (void)stopAnimating;

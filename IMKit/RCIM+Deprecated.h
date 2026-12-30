@@ -13,6 +13,96 @@
 
 /// RCIM 的废弃接口，配置已被移动到 RCKitConfig 类中
 @interface RCIM (Deprecated)
+
+#pragma mark - 媒体消息发送
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// 发送媒体文件消息，会自动更新 UI。
+///
+/// - Parameter conversationType: 发送消息的会话类型
+/// - Parameter targetId: 发送消息的目标会话 ID
+/// - Parameter content: 消息内容
+/// - Parameter pushContent: 接收方离线时显示的远程推送内容
+/// - Parameter pushData: 远程推送携带的非显示数据
+/// - Parameter progressBlock: 上传进度回调，progress 范围为 0 到 100，messageId 为本地消息 ID
+/// - Parameter successBlock: 发送成功回调
+/// - Parameter errorBlock: 发送失败回调
+/// - Parameter cancelBlock: 取消发送回调
+/// - Returns: 发送的消息实体
+///
+/// SDK 内置消息的 pushContent 和 pushData 为 nil 时使用默认推送格式；自定义消息需要自行设置推送内容。
+- (RCMessage *)sendMediaMessage:(RCConversationType)conversationType
+                       targetId:(NSString *)targetId
+                        content:(RCMessageContent *)content
+                    pushContent:(nullable NSString *)pushContent
+                       pushData:(nullable NSString *)pushData
+                       progress:(nullable void (^)(int progress, long messageId))progressBlock
+                        success:(nullable void (^)(long messageId))successBlock
+                          error:(nullable void (^)(RCErrorCode errorCode, long messageId))errorBlock
+                         cancel:(nullable void (^)(long messageId))cancelBlock
+    __deprecated_msg("Create an RCMessage and use [RCIM sendMediaMessage:pushContent:pushData:attached:progress:successBlock:errorBlock:cancel:] instead");
+
+/// 发送媒体文件消息，会自动更新 UI。
+///
+/// - Parameter message: 将要发送的消息，conversationType、targetId 和 content 必须有效
+/// - Parameter pushContent: 接收方离线时显示的远程推送内容
+/// - Parameter pushData: 远程推送携带的非显示数据
+/// - Parameter progressBlock: 上传进度及消息回调，progress 范围为 0 到 100
+/// - Parameter successBlock: 发送成功的消息回调
+/// - Parameter errorBlock: 错误码及发送失败的消息回调
+/// - Parameter cancelBlock: 取消发送的消息回调
+/// - Returns: 发送的消息实体
+///
+/// SDK 内置消息的 pushContent 和 pushData 为 nil 时使用默认推送格式；自定义消息需要自行设置推送内容。
+- (RCMessage *)sendMediaMessage:(RCMessage *)message
+                    pushContent:(nullable NSString *)pushContent
+                       pushData:(nullable NSString *)pushData
+                       progress:(nullable void (^)(int progress, RCMessage *progressMessage))progressBlock
+                   successBlock:(nullable void (^)(RCMessage *successMessage))successBlock
+                     errorBlock:(nullable void (^)(RCErrorCode nErrorCode, RCMessage *errorMessage))errorBlock
+                         cancel:(nullable void (^)(RCMessage *cancelMessage))cancelBlock
+    __deprecated_msg("Use [RCIM sendMediaMessage:pushContent:pushData:attached:progress:successBlock:errorBlock:cancel:] instead");
+
+/// 发送媒体文件消息，由 App 上传媒体到指定服务器，会自动更新 UI。
+///
+/// - Parameter message: 将要发送的消息，conversationType、targetId 和 content 必须有效
+/// - Parameter pushContent: 接收方离线时显示的远程推送内容
+/// - Parameter pushData: 远程推送携带的非显示数据
+/// - Parameter uploadPrepareBlock: 通过 uploadListener 上传媒体并通知 SDK 上传结果
+/// - Parameter progressBlock: 上传进度回调，progress 范围为 0 到 100，messageId 为本地消息 ID
+/// - Parameter successBlock: 发送成功回调
+/// - Parameter errorBlock: 发送失败回调
+/// - Parameter cancelBlock: 取消发送回调
+/// - Returns: 发送的消息实体
+///
+/// SDK 内置消息的 pushContent 和 pushData 为 nil 时使用默认推送格式；自定义消息需要自行设置推送内容。
+///
+/// - Since: 5.3.5
+- (RCMessage *)sendMediaMessage:(RCMessage *)message
+                    pushContent:(nullable NSString *)pushContent
+                       pushData:(nullable NSString *)pushData
+                  uploadPrepare:(nullable void (^)(RCUploadMediaStatusListener *uploadListener))uploadPrepareBlock
+                       progress:(nullable void (^)(int progress, long messageId))progressBlock
+                   successBlock:(nullable void (^)(long messageId))successBlock
+                     errorBlock:(nullable void (^)(RCErrorCode errorCode, long messageId))errorBlock
+                         cancel:(nullable void (^)(long messageId))cancelBlock
+    __deprecated_msg("Use [RCIM sendMediaMessage:pushContent:pushData:attached:uploadPrepare:progress:successBlock:errorBlock:cancel:] instead");
+
+NS_ASSUME_NONNULL_END
+
+#pragma mark -- 初始化
+/// 初始化融云SDK
+///
+/// - Parameter appKey:  从融云开发者平台创建应用后获取到的App Key
+///
+/// 您在使用融云SDK所有功能（包括显示SDK中或者继承于SDK的View）之前，您必须先调用此方法初始化SDK。
+/// 在App整个生命周期中，您只需要执行一次初始化。
+///
+/// - Warning: 如果您使用IMKit，请使用此方法初始化SDK；
+/// 如果您使用IMLib，请使用RCIMClient中的同名方法初始化，而不要使用此方法。
+- (void)initWithAppKey:(NSString *)appKey __deprecated_msg("Use [RCIM initWithAppKey:option:] instead");
+
 #pragma mark - Config
 
 #pragma mark 消息通知提醒
@@ -184,6 +274,18 @@
 @property (nonatomic, assign) BOOL enableMessageReference __deprecated_msg(
 "Use RCKitConfigCenter.message.enableMessageReference instead");
 
+/*!
+ 发送引用消息时是否使用 quote 回复 V2，默认值是 NO。
+ */
+@property (nonatomic, assign) BOOL enableQuoteV2 __deprecated_msg(
+"Use RCKitConfigCenter.message.enableQuoteV2 instead");
+
+/*!
+ quote 引用态下允许发送的消息类型白名单，默认包含文本、图片、GIF、小视频、语音、高清语音、文件、位置消息。
+ */
+@property (nonatomic, copy, nullable) NSArray<NSString *> *quoteMessageTypeWhiteList __deprecated_msg(
+"Use RCKitConfigCenter.message.quoteMessageTypeWhiteList instead");
+
 /**
 小视频的最长录制时间，单位是秒，默认值是 10s。
 
@@ -256,4 +358,53 @@
 */
 @property (nonatomic, assign) BOOL enableDarkMode __deprecated_msg(
 "Use RCKitConfigCenter.ui.enableDarkMode instead");
+
+/// 更新群组信息
+/// - Parameter groupInfo: 群组信息，groupId 必填，否则更新失败
+/// - Parameter success: 成功回调
+/// - Parameter error: 失败回调
+///
+/// - Since: 5.12.2
+- (void)updateGroupInfo:(RCGroupInfo *)groupInfo
+                success:(void (^)(void))successBlock
+                  error:(void (^)(RCErrorCode errorCode, NSString *errorKey))errorBlock NS_SWIFT_NAME(updateGroupInfo(_:success:error:))__deprecated_msg("Use -[RCIM updateGroupInfo:successBlock:errorBlock:] instead");
+
+/// 设置群成员资料
+/// - Parameter groupId: 群组ID
+/// - Parameter userId: 用户ID， 必填项，支持传入当前登录用户 ID
+/// - Parameter nickname: 用户昵称，非必填项，长度不超过 64 个字符，传 nil 或 空字符串表示移除用户昵称
+/// - Parameter extra: 附加信息，非必填项，长度不超过 128 个字符
+/// - Parameter successBlock: 成功回调
+/// - Parameter errorBlock: 失败回调
+///
+/// - Since: 5.12.2
+- (void)setGroupMemberInfo:(NSString *)groupId
+                    userId:(NSString *)userId
+                  nickname:(nullable NSString *)nickname
+                     extra:(nullable NSString *)extra
+                   success:(void (^)(void))successBlock
+                     error:(void (^)(RCErrorCode errorCode))errorBlock __deprecated_msg("Use -[RCIM setGroupMemberInfo:userId:nickname:extra:successBlock:errorBlock:] instead");
+/// 修改自己的用户信息
+///
+/// - Parameter profile: 用户信息
+/// - Parameter successBlock: 成功的回调
+/// - Parameter errorBlock: 失败的回调
+///
+/// - Since: 5.12.2
+- (void)updateMyUserProfile:(RCUserProfile *)profile
+                    success:(void (^)(void))successBlock
+                      error:(nullable void (^)(RCErrorCode errorCode, NSString * _Nullable errorKey))errorBlock __deprecated_msg("Use -[RCIM updateMyUserProfile:successBlock:errorBlock:] instead");
+/// 好友信息设置
+/// - Parameter userId: 用户ID
+/// - Parameter remark: 好友备注，最多为 64 个字符，不传或为空时清除备注名。
+/// - Parameter extProfile: 扩展信息
+/// - Parameter successBlock: 成功回调
+/// - Parameter errorBlock: 失败回调
+///
+/// - Since: 5.12.2
+- (void)setFriendInfo:(NSString *)userId
+               remark:(nullable NSString *)remark
+           extProfile:(nullable NSDictionary<NSString *, NSString*> *)extProfile
+              success:(void (^)(void))successBlock
+                error:(void (^)(RCErrorCode errorCode))errorBlock __deprecated_msg("Use -[RCIM setFriendInfo:remark:extProfile:successBlock:errorBlock:] instead");
 @end

@@ -6,6 +6,7 @@
 //  Copyright © 2021年 RongCloud. All rights reserved.
 //
 
+#import "RCImageV2Display.h"
 #import "RCImageSlideController.h"
 #import "RCKitCommonDefine.h"
 #import "RCKitUtility.h"
@@ -19,6 +20,7 @@
 #import "RCImagePreviewCell.h"
 #import "RCPhotoPreviewCollectionViewFlowLayout.h"
 #import "RCBaseCollectionView.h"
+
 @interface RCImageSlideController () <UIScrollViewDelegate, RCImagePreviewCellDelegate, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDelegateFlowLayout>
 
 //当前图片消息的数据模型
@@ -40,21 +42,19 @@
 
 @property (nonatomic, assign) CGFloat viewWidth;
 
+@property (nonatomic, assign) CGSize previousLayoutSize;
+
+@property (nonatomic, assign) BOOL isSizeTransitioning;
+
 @end
 
 @implementation RCImageSlideController {
     BOOL _statusBarHidden;
-    BOOL _isNotchScreen;//是否是刘海屏
 }
 
 #pragma mark - Life Cycle
 - (void)viewDidLoad {
     [super viewDidLoad];
-    if (@available(iOS 11.0, *)) {
-        if ([RCKitUtility getKeyWindow].safeAreaInsets.bottom > 0) {
-            _isNotchScreen = YES;
-        }
-    }
     ////设置导航条透明
     [self.view addSubview:self.collectionView];
     [self strechToSuperview:self.collectionView];
@@ -68,10 +68,41 @@
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    CGSize size = self.collectionView.bounds.size;
+    if (size.width <= 0 || size.height <= 0) {
+        return;
+    }
+    if (!CGSizeEqualToSize(size, self.previousLayoutSize)) {
+        self.previousLayoutSize = size;
+        // A resize must not turn the old page offset into a different message.
+        self.isTouchScroll = NO;
+        self.flowLayout.itemSize = size;
+        UICollectionViewFlowLayoutInvalidationContext *context = [UICollectionViewFlowLayoutInvalidationContext new];
+        CGFloat offsetX = self.currentIndex * size.width;
+        context.contentOffsetAdjustment = CGPointMake(offsetX - self.collectionView.contentOffset.x, 0);
+        [self.flowLayout invalidateLayoutWithContext:context];
+        [self.collectionView layoutIfNeeded];
+    }
     if (self.isTouchScroll) {
         return;
     }
     [self scrollToCurrentIndex];
+}
+
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    self.isSizeTransitioning = YES;
+    self.isTouchScroll = NO;
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+                                     // Page geometry and offset must participate in the same rotation animation.
+                                     [self.view setNeedsLayout];
+                                     [self.view layoutIfNeeded];
+                                     [self scrollToCurrentIndex];
+                                 }
+                                 completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+                                     self.isSizeTransitioning = NO;
+                                 }];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -141,13 +172,13 @@
 - (NSArray<RCMessageModel *> *)getLaterMessagesThanModel:(RCMessageModel *)model
                                                    count:(NSInteger)count
                                                    times:(int)times {
-    NSArray<RCMessage *> *imageArrayBackward =
-        [[RCCoreClient sharedCoreClient] getHistoryMessages:model.conversationType
-                                                 targetId:model.targetId
-                                               objectName:[RCImageMessage getObjectName]
-                                            baseMessageId:model.messageId
-                                                isForward:false
-                                                    count:(int)count];
+    NSArray<RCMessage *> *imageArrayBackward = [[RCCoreClient sharedCoreClient]
+        getHistoryMessages:model.conversationType
+                  targetId:model.targetId
+               objectNames:@[[RCImageMessage getObjectName], [RCImageV2Message getObjectName]]
+                  sentTime:model.sentTime
+                 isForward:false
+                     count:(int)count];
     NSArray *messages = [self filterDestructImageMessage:imageArrayBackward];
     if (times < 2 && messages.count == 0 && imageArrayBackward.count == count) {
         RCMessageModel *model = [RCMessageModel modelWithMessage:imageArrayBackward.lastObject];
@@ -159,13 +190,13 @@
 - (NSArray<RCMessageModel *> *)getOlderMessagesThanModel:(RCMessageModel *)model
                                                    count:(NSInteger)count
                                                    times:(int)times {
-    NSArray<RCMessage *> *imageArrayForward =
-        [[RCCoreClient sharedCoreClient] getHistoryMessages:model.conversationType
-                                                 targetId:model.targetId
-                                               objectName:[RCImageMessage getObjectName]
-                                            baseMessageId:model.messageId
-                                                isForward:true
-                                                    count:(int)count];
+    NSArray<RCMessage *> *imageArrayForward = [[RCCoreClient sharedCoreClient]
+        getHistoryMessages:model.conversationType
+                  targetId:model.targetId
+               objectNames:@[[RCImageMessage getObjectName], [RCImageV2Message getObjectName]]
+                  sentTime:model.sentTime
+                 isForward:true
+                     count:(int)count];
     NSArray *messages = [self filterDestructImageMessage:imageArrayForward];
     if (times < 2 && imageArrayForward.count == count && messages.count == 0) {
         RCMessageModel *model = [RCMessageModel modelWithMessage:imageArrayForward.lastObject];
@@ -210,32 +241,44 @@
     }
 }
 
-- (CGSize)collectionView:(UICollectionView *)collectionView
-                  layout:(UICollectionViewLayout *)collectionViewLayout
-  sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
-    return collectionView.bounds.size;
-}
-
 #pragma mark - UIScrollViewDelegate
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView{
+    if (self.isSizeTransitioning) {
+        return;
+    }
     self.isTouchScroll = YES;
+    self.viewWidth = self.collectionView.bounds.size.width;
     if (self.onlyPreviewCurrentMessage) {
         return;
     }
-    self.viewWidth = self.view.bounds.size.width;
-    self.previousContentOffsetX = self.currentIndex * self.view.bounds.size.width;
+    self.previousContentOffsetX = self.currentIndex * self.viewWidth;
     self.previousMessageId = self.messageModelArray[self.currentIndex].messageId;
 }
 
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (!decelerate) {
+        [self scrollViewDidEndDecelerating:scrollView];
+    }
+}
+
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (self.isSizeTransitioning) {
+        return;
+    }
+    CGFloat width = self.collectionView.bounds.size.width;
+    if (!self.isTouchScroll || width <= 0 || self.viewWidth != width) {
+        self.isTouchScroll = NO;
+        [self scrollToCurrentIndex];
+        return;
+    }
     self.isTouchScroll = NO;
     if (self.onlyPreviewCurrentMessage) {
         return;
     }
     NSInteger midIndex = self.messageModelArray.count / 2;
     
-    int index = (int)(scrollView.contentOffset.x / self.view.bounds.size.width);
-    if (index < self.messageModelArray.count && self.viewWidth == self.view.bounds.size.width) {
+    NSInteger index = (NSInteger)round(scrollView.contentOffset.x / width);
+    if (index >= 0 && index < self.messageModelArray.count) {
         self.currentIndex = index;
     }
     if (self.currentIndex >= midIndex && scrollView.contentOffset.x > self.previousContentOffsetX) {
@@ -280,12 +323,19 @@
         [self scrollToCurrentIndex];
     }
 
-    self.previousContentOffsetX = self.currentIndex * self.view.bounds.size.width;
+    self.previousContentOffsetX = self.currentIndex * width;
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView{
-    int index = (int)(scrollView.contentOffset.x / self.view.bounds.size.width);
-    if (index < self.messageModelArray.count && self.viewWidth == self.view.bounds.size.width && self.isTouchScroll) {
+    if (self.isSizeTransitioning) {
+        return;
+    }
+    CGFloat width = self.collectionView.bounds.size.width;
+    if (width <= 0) {
+        return;
+    }
+    NSInteger index = (NSInteger)round(scrollView.contentOffset.x / width);
+    if (index >= 0 && index < self.messageModelArray.count && self.viewWidth == width && self.isTouchScroll) {
         self.currentIndex = index;
     }
 }
@@ -293,13 +343,13 @@
 - (NSArray<RCMessageModel *> *)getBackMessagesForModel:(RCMessageModel *)model
                                                  count:(NSInteger)count
                                                  times:(int)times {
-    NSArray<RCMessage *> *imageArrayBackward =
-        [[RCCoreClient sharedCoreClient] getHistoryMessages:model.conversationType
-                                                 targetId:model.targetId
-                                               objectName:[RCImageMessage getObjectName]
-                                            baseMessageId:model.messageId
-                                                isForward:false
-                                                    count:(int)count];
+    NSArray<RCMessage *> *imageArrayBackward = [[RCCoreClient sharedCoreClient]
+        getHistoryMessages:model.conversationType
+                  targetId:model.targetId
+               objectNames:@[[RCImageMessage getObjectName], [RCImageV2Message getObjectName]]
+                  sentTime:model.sentTime
+                 isForward:false
+                     count:(int)count];
     NSArray *messages = [self filterDestructImageMessage:imageArrayBackward];
     if (times < 2 && messages.count == 0 && imageArrayBackward.count == count) {
         RCMessageModel *model = [RCMessageModel modelWithMessage:imageArrayBackward.lastObject];
@@ -311,13 +361,13 @@
 - (NSArray<RCMessageModel *> *)getFrontMessagesForModel:(RCMessageModel *)model
                                                   count:(NSInteger)count
                                                   times:(int)times {
-    NSArray<RCMessage *> *imageArrayForward =
-        [[RCCoreClient sharedCoreClient] getHistoryMessages:model.conversationType
-                                                 targetId:model.targetId
-                                               objectName:[RCImageMessage getObjectName]
-                                            baseMessageId:model.messageId
-                                                isForward:true
-                                                    count:(int)count];
+    NSArray<RCMessage *> *imageArrayForward = [[RCCoreClient sharedCoreClient]
+        getHistoryMessages:model.conversationType
+                  targetId:model.targetId
+               objectNames:@[[RCImageMessage getObjectName], [RCImageV2Message getObjectName]]
+                  sentTime:model.sentTime
+                 isForward:true
+                     count:(int)count];
     NSArray *messages = [self filterDestructImageMessage:imageArrayForward.reverseObjectEnumerator.allObjects];
     if (times < 2 && imageArrayForward.count == count && messages.count == 0) {
         RCMessageModel *model = [RCMessageModel modelWithMessage:imageArrayForward.lastObject];
@@ -376,23 +426,53 @@
 
 #pragma mark - helper
 - (void)scrollToCurrentIndex{
-    if (_isNotchScreen) {
-        [CATransaction begin];
-        [CATransaction disableActions];
-        self.collectionView.contentSize = CGSizeMake(self.messageModelArray.count*self.view.frame.size.width, self.view.frame.size.height);
-        self.collectionView.contentOffset = CGPointMake(self.view.frame.size.width*self.currentIndex, 0);
-        [CATransaction commit];
-    }else{
-        [self.collectionView performBatchUpdates:^{
-            self.collectionView.contentSize = CGSizeMake(self.messageModelArray.count*self.view.frame.size.width, self.view.frame.size.height);
-            self.collectionView.contentOffset = CGPointMake(self.view.frame.size.width*self.currentIndex, 0);
-        } completion:^(BOOL finished) {
-            
-        }];
+    if (self.currentIndex < 0 || self.currentIndex >= self.messageModelArray.count ||
+        self.collectionView.bounds.size.width <= 0 || self.collectionView.bounds.size.height <= 0) {
+        return;
     }
+    CGFloat targetOffsetX = self.currentIndex * self.collectionView.bounds.size.width;
+    if (self.collectionView.contentOffset.x == targetOffsetX) {
+        return;
+    }
+    [self.collectionView scrollToItemAtIndexPath:[NSIndexPath indexPathForItem:self.currentIndex inSection:0]
+                              atScrollPosition:UICollectionViewScrollPositionCenteredHorizontally
+                                      animated:NO];
 }
 
 - (void)saveImage {
+    RCMessageModel *model = self.messageModelArray[self.currentIndex];
+    if ([model.content isKindOfClass:RCImageV2Message.class]) {
+        RCMessage *message = [RCImageV2Display messageForModel:model];
+        RCImageV2DownloadOption *option = [RCImageV2DownloadOption defaultOption];
+        option.imageType = RCImageTypeLarge;
+        [[RCCoreClient sharedCoreClient] downloadMediaMessage:message
+            option:option
+            progressBlock:nil
+            successBlock:^(RCMessage *downloadedMessage) {
+                RCImageV2Message *content = (RCImageV2Message *)downloadedMessage.content;
+                NSString *path = nil;
+                for (RCImageInfo *image in content.images) {
+                    if (image.type == RCImageTypeLarge) {
+                        path = image.localPath;
+                        break;
+                    }
+                }
+                [RCAssetHelper savePhotosAlbumWithPath:path
+                    authorizationStatusBlock:^{
+                        [self showAlertController:RCLocalizedString(@"AccessRightTitle")
+                                          message:RCLocalizedString(@"photoAccessRight")
+                                      cancelTitle:RCLocalizedString(@"OK")];
+                    }
+                    resultBlock:^(BOOL success) {
+                        [self showAlertWithSuccess:success];
+                    }];
+            }
+            errorBlock:^(RCErrorCode code) {
+                [self showAlertWithSuccess:NO];
+            }
+            cancelBlock:nil];
+        return;
+    }
     RCImageMessage *cImageMessage = (RCImageMessage *)self.messageModelArray[self.currentIndex].content;
     UIImage *image;
     if (cImageMessage.localPath.length > 0 &&
@@ -450,8 +530,13 @@
 
 #pragma mark - Getters and Setters
 - (RCImageMessage *)currentPreviewImage {
+    RCMessageContent *content = self.currentPreviewMessage;
+    return [content isKindOfClass:RCImageMessage.class] ? (RCImageMessage *)content : nil;
+}
+
+- (RCMessageContent *)currentPreviewMessage {
     if (self.currentIndex < self.messageModelArray.count) {
-        return (RCImageMessage *)(self.messageModelArray[self.currentIndex].content);
+        return self.messageModelArray[self.currentIndex].content;
     }
     return nil;
 }
@@ -464,13 +549,17 @@
         self.flowLayout.minimumLineSpacing = 0;
         self.flowLayout.minimumInteritemSpacing = 0;
         _collectionView = [[RCBaseCollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:self.flowLayout];
+        // Full-bounds pages must not acquire safe-area insets during rotation.
+        if (@available(iOS 11.0, *)) {
+            _collectionView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        }
         [_collectionView registerClass:[RCImagePreviewCell class] forCellWithReuseIdentifier:@"RCImagePreviewCell"];
         _collectionView.dataSource = self;
         _collectionView.alwaysBounceHorizontal = YES;
         _collectionView.delegate = self;
         [_collectionView setPagingEnabled:YES];
         _collectionView.showsHorizontalScrollIndicator = NO;
-        _collectionView.backgroundColor = [UIColor blackColor];
+        _collectionView.backgroundColor = RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000");
     }
     return _collectionView;
 }

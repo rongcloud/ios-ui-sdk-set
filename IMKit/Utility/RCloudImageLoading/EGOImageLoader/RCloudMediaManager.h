@@ -17,6 +17,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) RCDownsizeImageBlock progressBlock;
 
+- (BOOL)shouldDownsizeImage:(UIImage *)image;
+
 - (void)downsizeImage:(UIImage *)image
       completionBlock:(RCDownsizeImageBlock)imageBlock
         progressBlock:(RCDownsizeImageBlock)progressBlock;

@@ -10,6 +10,7 @@
 #import "RCKitCommonDefine.h"
 #import <CoreText/CoreText.h>
 #import "RCKitUtility.h"
+#import "RCMessageEditUtil.h"
 
 @interface RCAttributedLabel ()
 
@@ -19,6 +20,8 @@
 @property (nonatomic, assign) NSRange rangeOfTextHighlighted;
 @property (nonatomic, strong) UITapGestureRecognizer *tapGestureRecognizer;
 @property (nonatomic, assign) NSTextCheckingType currentTextCheckingType;
+@property (nonatomic, assign) NSRange rc_editedSuffixRange;
+@property (nonatomic, copy) NSParagraphStyle *rc_threadParagraphStyle;
 
 @end
 
@@ -49,24 +52,26 @@
     if (self.attributeDataSource) {
         return [self.attributeDataSource attributeDictionaryForTextType:textType];
     }
+    UIColor * linkColor = RCDynamicColor(@"link_color", @"0x0000FF", @"0xFFBE6a");
+    if (!linkColor) {
+        linkColor = [RCKitUtility generateDynamicColor:[UIColor blueColor] darkColor:HEXCOLOR(0xFFBE6a)];
+    }
     switch (textType) {
     case NSTextCheckingTypePhoneNumber: {
         _currentTextCheckingType = NSTextCheckingTypePhoneNumber;
         return @{
-            NSForegroundColorAttributeName :
-                [RCKitUtility generateDynamicColor:[UIColor blueColor] darkColor:HEXCOLOR(0xFFBE6a)],
+            NSForegroundColorAttributeName :linkColor
+                ,
             NSUnderlineStyleAttributeName : @(NSUnderlineStyleSingle),
-            NSUnderlineColorAttributeName : [UIColor yellowColor]
+            NSUnderlineColorAttributeName : linkColor
         };
     }
     case NSTextCheckingTypeLink: {
         _currentTextCheckingType = NSTextCheckingTypeLink;
         return @{
-            NSForegroundColorAttributeName :
-                [RCKitUtility generateDynamicColor:[UIColor blueColor] darkColor:HEXCOLOR(0xFFBE6a)],
+            NSForegroundColorAttributeName :linkColor,
             NSUnderlineStyleAttributeName : @(NSUnderlineStyleSingle),
-            NSUnderlineColorAttributeName :
-                [RCKitUtility generateDynamicColor:[UIColor blueColor] darkColor:HEXCOLOR(0xFFBE6a)]
+            NSUnderlineColorAttributeName :linkColor
         };
     }
     default:
@@ -83,19 +88,23 @@
     if (self.attributeDataSource) {
         return [self.attributeDataSource highlightedAttributeDictionaryForTextType:textType];
     }
+    UIColor * linkColor = RCDynamicColor(@"link_color", @"0x0000FF", @"0xFFBE6a");
+    if (!linkColor) {
+        linkColor = [UIColor yellowColor];
+    }
     switch (textType) {
     case NSTextCheckingTypePhoneNumber: {
         _currentTextCheckingType = NSTextCheckingTypePhoneNumber;
         if (RC_IOS_SYSTEM_VERSION_LESS_THAN(@"7.0")) {
             return @{
-                NSForegroundColorAttributeName : [UIColor yellowColor],
+                NSForegroundColorAttributeName : linkColor,
                 NSUnderlineStyleAttributeName : @(NSUnderlineStyleSingle)
             };
         } else {
             return @{
-                NSForegroundColorAttributeName : [UIColor yellowColor],
+                NSForegroundColorAttributeName : linkColor,
                 NSUnderlineStyleAttributeName : @(NSUnderlineStyleSingle),
-                NSUnderlineColorAttributeName : [UIColor yellowColor]
+                NSUnderlineColorAttributeName : linkColor
             };
         }
     }
@@ -103,14 +112,14 @@
         _currentTextCheckingType = NSTextCheckingTypeLink;
         if (RC_IOS_SYSTEM_VERSION_LESS_THAN(@"7.0")) {
             return @{
-                NSForegroundColorAttributeName : [UIColor greenColor],
+                NSForegroundColorAttributeName : linkColor,
                 NSUnderlineStyleAttributeName : @(NSUnderlineStyleSingle)
             };
         } else {
             return @{
-                NSForegroundColorAttributeName : [UIColor greenColor],
+                NSForegroundColorAttributeName : linkColor,
                 NSUnderlineStyleAttributeName : @(NSUnderlineStyleSingle),
-                NSUnderlineColorAttributeName : [UIColor greenColor]
+                NSUnderlineColorAttributeName : linkColor
             };
         }
     }
@@ -197,26 +206,34 @@
         [super setText:self.originalString];
         return;
     }
-    self.attributedStrings = [NSMutableArray array];
-
-    //文本少于 500 同步计算高亮结果，大于 500 异步计算
-    if(self.originalString.length < 500) {
+    // 统一为：收集匹配 -> 一次性生成，确保即便无匹配也会生成一次（用于应用“已编辑”样式等）
+    if (self.originalString.length < 500) {
+        NSMutableArray *allResults = [NSMutableArray array];
         [dataDetector enumerateMatchesInString:self.originalString
-           options:kNilOptions
-             range:NSMakeRange(0, self.originalString.length)
-        usingBlock:^(NSTextCheckingResult *result, NSMatchingFlags flags, BOOL *stop) {
-            [self updateTextCheckingResult:result];
-        }];
-    }else {
+                                       options:kNilOptions
+                                         range:NSMakeRange(0, self.originalString.length)
+                                    usingBlock:^(NSTextCheckingResult *result, NSMatchingFlags flags, BOOL *stop) {
+                                        if (result) {
+                                            [allResults addObject:result];
+                                        }
+                                    }];
+        self.attributedStrings = allResults;
+        [self generateAttributedString];
+    } else {
         dispatch_async(dispatch_get_global_queue(0, 0), ^{
+            NSMutableArray *allResults = [NSMutableArray array];
             [dataDetector enumerateMatchesInString:self.originalString
-               options:kNilOptions
-                 range:NSMakeRange(0, self.originalString.length)
-            usingBlock:^(NSTextCheckingResult *result, NSMatchingFlags flags, BOOL *stop) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self updateTextCheckingResult:result];
-                });
-            }];
+                                           options:kNilOptions
+                                             range:NSMakeRange(0, self.originalString.length)
+                                        usingBlock:^(NSTextCheckingResult *result, NSMatchingFlags flags, BOOL *stop) {
+                                            if (result) {
+                                                [allResults addObject:result];
+                                            }
+                                        }];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.attributedStrings = allResults;
+                [self generateAttributedString];
+            });
         });
     }
 }
@@ -232,7 +249,8 @@
         return;
     }
     NSMutableAttributedString *attributedString =
-        [[NSMutableAttributedString alloc] initWithString:self.originalString];
+        [[NSMutableAttributedString alloc] initWithString:self.originalString
+                                              attributes:@{NSUnderlineStyleAttributeName : @(NSUnderlineStyleNone)}];
     for (NSTextCheckingResult *textCheckingResult in self.attributedStrings) {
         for (int i = 0; i < textCheckingResult.numberOfRanges; i++) {
             NSRange range = [textCheckingResult rangeAtIndex:i];
@@ -249,6 +267,23 @@
                 }
             }
         }
+    }
+    // 根据外部标记范围追加“已编辑”样式，避免误判用户手动输入
+    @try {
+        if (self.rc_editedSuffixRange.location != NSNotFound &&
+            NSMaxRange(self.rc_editedSuffixRange) <= self.originalString.length) {
+            NSString *editedSuffix = [RCMessageEditUtil editedSuffix];
+            NSString *actual = [self.originalString substringWithRange:self.rc_editedSuffixRange];
+            if ([actual isEqualToString:editedSuffix]) {
+                UIColor *editedColor = [RCMessageEditUtil editedTextColor];
+                [attributedString addAttribute:NSForegroundColorAttributeName value:editedColor range:self.rc_editedSuffixRange];
+            }
+        }
+    } @catch (__unused NSException *exception) {}
+    if (self.rc_threadParagraphStyle && attributedString.length > 0) {
+        [attributedString addAttribute:NSParagraphStyleAttributeName
+                                 value:self.rc_threadParagraphStyle
+                                 range:NSMakeRange(0, attributedString.length)];
     }
     self.attributedText = attributedString;
 }
@@ -407,6 +442,8 @@
 }
 
 - (void)setText:(NSString *)text dataDetectorEnabled:(BOOL)dataDetectorEnabled {
+    // UILabel 会沿用上一段富文本的默认样式，复用前需清除链接下划线等属性。
+    [super setAttributedText:nil];
     self.dataDetectorEnabled = dataDetectorEnabled;
     if (self.dataDetectorEnabled == NO) {
         [super setText:text];
@@ -436,6 +473,14 @@
 - (void)setAttributeDataSource:(id<RCAttributedDataSource>)attributeDataSource {
     _attributeDataSource = attributeDataSource;
     self.needGenerateAttributed = YES;
+}
+
+- (void)setRc_threadParagraphStyle:(NSParagraphStyle *)rc_threadParagraphStyle {
+    _rc_threadParagraphStyle = [rc_threadParagraphStyle copy];
+    if (self.originalString.length > 0) {
+        self.needGenerateAttributed = YES;
+        [self generateAttributed];
+    }
 }
 
 - (NSString *)text {

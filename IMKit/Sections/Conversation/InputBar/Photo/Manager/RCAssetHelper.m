@@ -383,13 +383,17 @@ progressHandler:(void (^)(double progress, NSError *error, BOOL *stop, NSDiction
         return;
     }
     
-    if([[NSFileManager defaultManager] fileExistsAtPath:localPath]){
+    if(localPath.length && [[NSFileManager defaultManager] fileExistsAtPath:localPath]){
         [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-            [PHAssetChangeRequest creationRequestForAssetFromImageAtFileURL:[NSURL URLWithString:localPath]];
+            // Import the original resource without asking ImageIO to re-encode its format.
+            PHAssetCreationRequest *request = [PHAssetCreationRequest creationRequestForAsset];
+            [request addResourceWithType:PHAssetResourceTypePhoto
+                                 fileURL:[NSURL fileURLWithPath:localPath]
+                                 options:nil];
         } completionHandler:^(BOOL success, NSError * _Nullable error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (resultBlock) {
-                    resultBlock(nil == error);
+                    resultBlock(success && error == nil);
                 }
             });
         }];

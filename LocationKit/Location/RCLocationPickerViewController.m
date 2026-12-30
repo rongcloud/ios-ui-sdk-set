@@ -24,6 +24,7 @@
 @property (nonatomic, strong) UILabel *moreLabel;
 @property (nonatomic, strong) UIActivityIndicatorView *busyIndicator;
 @property (nonatomic, assign) BOOL hasMore;
+@property (nonatomic, assign) BOOL completingSelection;
 /// 当前会话的会话类型
 @property (nonatomic) RCConversationType conversationType;
 
@@ -82,7 +83,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.navigationController.view.backgroundColor = RCDYCOLOR(0xffffff, 0x191919);
+    self.navigationController.view.backgroundColor = RCDynamicColor(@"common_background_color", @"0xffffff", @"0x191919");
     self.navigationController.navigationBar.translucent = NO;
     if (!self.mapViewContainer) {
         [self loadMapViewContainer];
@@ -92,7 +93,7 @@
         self.title = RCLocalizedString(@"PickLocation");
     }
     self.mapView = [self.dataSource mapView];
-    self.mapView.layer.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.6f].CGColor;
+    self.mapView.layer.shadowColor = RCDynamicColor(@"mask_color", @"0x00000099", @"0x00000099").CGColor;
     self.mapView.layer.shadowRadius = 3.0f;
     self.mapView.clipsToBounds = NO;
     self.mapView.autoresizingMask = UIViewAutoresizingFlexibleHeight | UIViewAutoresizingFlexibleWidth;
@@ -115,8 +116,9 @@
     self.tableView.delegate = self;
     self.tableView.dataSource = self;
     self.tableView.cellLayoutMarginsFollowReadableWidth = NO;
-    self.tableView.backgroundColor = RCDYCOLOR(0xffffff, 0x000000);
-    self.tableView.separatorColor = RCDYCOLOR(0xE3E5E6, 0x272727);
+    self.tableView.backgroundColor = RCDynamicColor(@"common_background_color", @"0xffffff", @"0x000000");
+    self.tableView.separatorColor =
+    RCDynamicColor(@"line_background_color", @"0xe3e5e6", @"0x272727");
     self.tableView.tableFooterView = [UIView new];
     [self.view addSubview:self.tableView];
 
@@ -213,15 +215,14 @@
     }
     id placeMark = [self.pois objectAtIndex:indexPath.row];
     cell.textLabel.text = [self.dataSource titleOfPlaceMark:placeMark];
-    cell.textLabel.textColor = RCDYCOLOR(0x000000, 0x9f9f9f);
+    cell.textLabel.textColor = RCDynamicColor(@"text_primary_color", @"0x000000", @"0x9f9f9f");
     cell.textLabel.adjustsFontSizeToFitWidth = YES;
     if (indexPath.row == self.currentSelectedPoi) {
         cell.accessoryType = UITableViewCellAccessoryCheckmark;
     } else {
         cell.accessoryType = UITableViewCellAccessoryNone;
     }
-    cell.backgroundColor = [RCKitUtility generateDynamicColor:HEXCOLOR(0xffffff)
-                                                          darkColor:[HEXCOLOR(0x1c1c1e) colorWithAlphaComponent:0.4]];
+    cell.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xffffff", @"0x1c1c1c66");
     if([RCKitUtility isRTL]){
         cell.textLabel.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
     }else{
@@ -375,6 +376,34 @@
 }
 
 - (void)rightBarButtonItemPressed:(id)sender {
+    if (self.completingSelection) {
+        return;
+    }
+    id<RCLocationPickerViewControllerDelegate> delegate = self.delegate;
+    if ([delegate respondsToSelector:@selector(locationPickerDidDismiss:withSelectedLocation:locationName:mapScreenShot:)]) {
+        self.completingSelection = YES;
+        CLLocationCoordinate2D location = [self currentLocationCoordinate2D];
+        NSString *locationName = [[self currentLocationName] copy];
+        UIImage *mapScreenShot = [self currentMapScreenShot];
+        void (^completion)(void) = ^{
+            [delegate locationPickerDidDismiss:self withSelectedLocation:location
+                                  locationName:locationName mapScreenShot:mapScreenShot];
+            self.completingSelection = NO;
+        };
+        UIViewController *presentedController = self.navigationController ?: self;
+        UIViewController *presenter = presentedController.presentingViewController;
+        if (!presenter) {
+            completion();
+            return;
+        }
+        BOOL animated = YES;
+        if (presentedController.modalPresentationStyle == UIModalPresentationFullScreen && presenter.isViewLoaded) {
+            // 底层尺寸未更新时同步结束转场，回调不与双栏导航恢复交叉。
+            animated = CGSizeEqualToSize(presenter.view.bounds.size, presentedController.view.bounds.size);
+        }
+        [self dismissViewControllerAnimated:animated completion:completion];
+        return;
+    }
     if (self.delegate && [self.delegate respondsToSelector:@selector(locationPicker:didSelectLocation:locationName:mapScreenShot:)]) {
         [self.delegate locationPicker:self
                     didSelectLocation:[self currentLocationCoordinate2D]

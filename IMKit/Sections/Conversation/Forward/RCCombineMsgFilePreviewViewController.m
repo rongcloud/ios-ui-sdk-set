@@ -39,8 +39,6 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 @property (nonatomic, strong) RCBaseButton *openInOtherAppButton;
 @property (nonatomic, strong) RCBaseButton *cancelButton;
 
-@property (nonatomic, assign) int extentLayoutForY;
-
 @end
 
 @implementation RCCombineMsgFilePreviewViewController
@@ -64,29 +62,28 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = RCDYCOLOR(0xf0f0f6, 0x000000);
+    self.view.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xf0f0f6", @"0x000000");
     self.automaticallyAdjustsScrollViewInsets = NO;
     self.title = RCLocalizedString(@"PreviewFile");
-
-    //根据导航栏透明度来设置布局
-    if (self.navigationController.navigationBar.translucent) {
-        self.extentLayoutForY = 64;
-    } else {
-        self.extentLayoutForY = 0;
+#if defined(__IPHONE_27_0)
+    if (@available(iOS 27.0, *)) {
+        self.navigationItem.navigationBarMinimization.minimizationBehavior = UIBarMinimizationBehaviorNever;
     }
+#endif
+
     //设置右键
     RCButton *rightBtn = [RCButton buttonWithType:UIButtonTypeCustom];
-    rightBtn.imageEdgeInsets = UIEdgeInsetsMake(9.5, 0, 9.5, -9.5);
     rightBtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
-    UIImage *rightImage = RCResourceImage(@"forwardIcon");
+    UIImage *rightImage = RCDynamicImage(@"file_preview_forward_img", @"forwardIcon");
     [rightBtn setImage:rightImage forState:UIControlStateNormal];
     [rightBtn addTarget:self action:@selector(moreAction) forControlEvents:UIControlEventTouchUpInside];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:rightBtn];
 
     //设置左键
-    UIImage *imgMirror = RCResourceImage(@"navigator_btn_back");
+    UIImage *imgMirror = RCDynamicImage(@"navigation_bar_btn_back_img", @"navigator_btn_back");
     imgMirror = [RCSemanticContext imageflippedForRTL:imgMirror];
-    self.navigationItem.leftBarButtonItems = [RCKitUtility getLeftNavigationItems:imgMirror title:RCLocalizedString(@"Back") target:self action:@selector(clickBackBtn:)];
+    self.navigationItem.leftBarButtonItems = [RCKitUtility getLeftNavigationItems:imgMirror title:@"" target:self action:@selector(clickBackBtn:)];
+    self.navigationItem.leftBarButtonItems.firstObject.customView.accessibilityLabel = RCLocalizedString(@"Back");
 
     [self registerNotificationCenter];
     [self setupSubviews];
@@ -145,16 +142,73 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 
 
 - (void)setupSubviews {
-    [self.view addSubview:self.webView];
-    [self.view addSubview:self.typeIconView];
-    [self.view addSubview:self.nameLabel];
-    [self.view addSubview:self.sizeLabel];
-    [self.view addSubview:self.progressLabel];
-    [self.view addSubview:self.progressView];
-    [self.view addSubview:self.downloadButton];
-    [self.view addSubview:self.openInOtherAppButton];
-    [self.view addSubview:self.cancelButton];
-    [self.view bringSubviewToFront:self.cancelButton];
+    UIView *contentView = [[UIView alloc] initWithFrame:CGRectZero];
+    contentView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:contentView];
+    if (@available(iOS 11.0, *)) {
+        UILayoutGuide *safeArea = self.view.safeAreaLayoutGuide;
+        [NSLayoutConstraint activateConstraints:@[
+            [contentView.leadingAnchor constraintEqualToAnchor:safeArea.leadingAnchor],
+            [contentView.trailingAnchor constraintEqualToAnchor:safeArea.trailingAnchor],
+            [contentView.topAnchor constraintEqualToAnchor:safeArea.topAnchor],
+            [contentView.bottomAnchor constraintEqualToAnchor:safeArea.bottomAnchor]
+        ]];
+    } else {
+        [NSLayoutConstraint activateConstraints:@[
+            [contentView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+            [contentView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+            [contentView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+            [contentView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
+        ]];
+    }
+
+    NSArray<UIView *> *subviews = @[self.webView, self.typeIconView, self.nameLabel, self.sizeLabel,
+                                   self.progressLabel, self.progressView, self.downloadButton,
+                                   self.openInOtherAppButton, self.cancelButton];
+    for (UIView *subview in subviews) {
+        subview.translatesAutoresizingMaskIntoConstraints = NO;
+        [contentView addSubview:subview];
+    }
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.webView.leadingAnchor constraintEqualToAnchor:contentView.leadingAnchor],
+        [self.webView.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor],
+        [self.webView.topAnchor constraintEqualToAnchor:contentView.topAnchor],
+        [self.webView.bottomAnchor constraintEqualToAnchor:contentView.bottomAnchor],
+
+        [self.typeIconView.centerXAnchor constraintEqualToAnchor:contentView.centerXAnchor],
+        [self.typeIconView.topAnchor constraintEqualToAnchor:contentView.topAnchor constant:30],
+        [self.typeIconView.widthAnchor constraintEqualToConstant:75],
+        [self.typeIconView.heightAnchor constraintEqualToConstant:75],
+
+        [self.nameLabel.leadingAnchor constraintEqualToAnchor:contentView.leadingAnchor constant:10],
+        [self.nameLabel.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor constant:-10],
+        [self.nameLabel.topAnchor constraintEqualToAnchor:self.typeIconView.bottomAnchor constant:17],
+        [self.nameLabel.heightAnchor constraintEqualToConstant:21],
+
+        [self.sizeLabel.leadingAnchor constraintEqualToAnchor:contentView.leadingAnchor],
+        [self.sizeLabel.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor],
+        [self.sizeLabel.topAnchor constraintEqualToAnchor:self.nameLabel.bottomAnchor constant:8],
+        [self.sizeLabel.heightAnchor constraintEqualToConstant:12],
+
+        [self.progressLabel.leadingAnchor constraintEqualToAnchor:self.nameLabel.leadingAnchor],
+        [self.progressLabel.trailingAnchor constraintEqualToAnchor:self.nameLabel.trailingAnchor],
+        [self.progressLabel.topAnchor constraintEqualToAnchor:self.sizeLabel.topAnchor],
+        [self.progressLabel.heightAnchor constraintEqualToConstant:21],
+
+        [self.progressView.leadingAnchor constraintEqualToAnchor:contentView.leadingAnchor constant:10],
+        [self.progressView.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor constant:-20],
+        [self.progressView.topAnchor constraintEqualToAnchor:self.sizeLabel.bottomAnchor constant:21],
+        [self.progressView.heightAnchor constraintEqualToConstant:2]
+    ]];
+    for (UIView *button in @[self.downloadButton, self.openInOtherAppButton, self.cancelButton]) {
+        [NSLayoutConstraint activateConstraints:@[
+            [button.leadingAnchor constraintEqualToAnchor:contentView.leadingAnchor constant:10],
+            [button.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor constant:-10],
+            [button.topAnchor constraintEqualToAnchor:self.sizeLabel.bottomAnchor constant:34],
+            [button.heightAnchor constraintEqualToConstant:40]
+        ]];
+    }
 }
 
 - (void)startFileDownLoad {
@@ -330,12 +384,9 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 #pragma mark - Getters and Setters
 - (WKWebView *)webView {
     if (!_webView) {
-        _webView = [[WKWebView alloc]
-            initWithFrame:CGRectMake(0, self.extentLayoutForY, [UIScreen mainScreen].bounds.size.width,
-                                     [UIScreen mainScreen].bounds.size.height - self.extentLayoutForY)];
+        _webView = [[WKWebView alloc] initWithFrame:CGRectZero];
         _webView.scrollView.contentInset = (UIEdgeInsets){8, 8, 8, 8};
-        _webView.backgroundColor =
-            [UIColor colorWithRed:242.f / 255.f green:242.f / 255.f blue:243.f / 255.f alpha:1.f];
+        _webView.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xf2f2f3", @"0xf2f2f3");
         
     }
     return _webView;
@@ -343,8 +394,7 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 
 - (RCBaseImageView *)typeIconView {
     if (!_typeIconView) {
-        _typeIconView = [[RCBaseImageView alloc]
-            initWithFrame:CGRectMake((self.view.bounds.size.width - 75) / 2, 30 + self.extentLayoutForY, 75, 75)];
+        _typeIconView = [[RCBaseImageView alloc] initWithFrame:CGRectZero];
         _typeIconView.image = [RCKitUtility imageWithFileSuffix:self.fileType];
     }
 
@@ -353,12 +403,11 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 
 - (UILabel *)nameLabel {
     if (!_nameLabel) {
-        _nameLabel = [[UILabel alloc]
-            initWithFrame:CGRectMake(10, 122 + self.extentLayoutForY, self.view.bounds.size.width - 10 * 2, 21)];
+        _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _nameLabel.font = [[RCKitConfig defaultConfig].font fontOfSecondLevel];
         _nameLabel.text = self.fileName;
         _nameLabel.textAlignment = NSTextAlignmentCenter;
-        _nameLabel.textColor = RCDYCOLOR(0x343434, 0x9f9f9f);
+        _nameLabel.textColor = RCDynamicColor(@"text_primary_color", @"0x343434", @"0x9f9f9f");
         _nameLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     }
     return _nameLabel;
@@ -366,21 +415,19 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 
 - (UILabel *)sizeLabel {
     if (!_sizeLabel) {
-        _sizeLabel =
-            [[UILabel alloc] initWithFrame:CGRectMake(0, 151 + self.extentLayoutForY, self.view.bounds.size.width, 12)];
+        _sizeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _sizeLabel.font = [[RCKitConfig defaultConfig].font fontOfGuideLevel];
         _sizeLabel.text = [RCKitUtility getReadableStringForFileSize:self.fileSize];
         _sizeLabel.textAlignment = NSTextAlignmentCenter;
-        _sizeLabel.textColor = RCDYCOLOR(0xa8a8a8, 0x666666);
+        _sizeLabel.textColor = RCDynamicColor(@"text_secondary_color", @"0xa8a8a8", @"0x666666");
     }
     return _sizeLabel;
 }
 
 - (UILabel *)progressLabel {
     if (!_progressLabel) {
-        _progressLabel = [[UILabel alloc]
-            initWithFrame:CGRectMake(10, 151 + self.extentLayoutForY, self.view.bounds.size.width - 10 * 2, 21)];
-        _progressLabel.textColor = HEXCOLOR(0xa8a8a8);
+        _progressLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _progressLabel.textColor = RCDynamicColor(@"text_secondary_color", @"0xa8a8a8", @"0xa8a8a8");
         _progressLabel.textAlignment = NSTextAlignmentCenter;
         _progressLabel.font = [[RCKitConfig defaultConfig].font fontOfGuideLevel];
     }
@@ -389,23 +436,20 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 
 - (UIProgressView *)progressView {
     if (!_progressView) {
-        _progressView = [[UIProgressView alloc]
-            initWithFrame:CGRectMake(10, 184 + self.extentLayoutForY, self.view.bounds.size.width - 10 * 3, 8)];
+        _progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
         _progressView.transform = CGAffineTransformMakeScale(1.0f, 4.0f);
-        _progressView.progressViewStyle = UIProgressViewStyleDefault;
-        _progressView.progressTintColor = HEXCOLOR(0x0099ff);
+        _progressView.progressTintColor = RCDynamicColor(@"primary_color", @"0x0099ff", @"0x0099ff");
     }
     return _progressView;
 }
 
 - (RCBaseButton *)downloadButton {
     if (!_downloadButton) {
-        _downloadButton = [[RCBaseButton alloc]
-            initWithFrame:CGRectMake(10, 197 + self.extentLayoutForY, self.view.bounds.size.width - 10 * 2, 40)];
-        _downloadButton.backgroundColor = HEXCOLOR(0x0099ff);
+        _downloadButton = [[RCBaseButton alloc] initWithFrame:CGRectZero];
+        _downloadButton.backgroundColor = RCDynamicColor(@"primary_color", @"0x0099ff", @"0x0099ff");
         _downloadButton.layer.cornerRadius = 5.0f;
-        _downloadButton.layer.borderWidth = 0.5f;
-        _downloadButton.layer.borderColor = [HEXCOLOR(0x0181dd) CGColor];
+//        _downloadButton.layer.borderWidth = 0.5f;
+//        _downloadButton.layer.borderColor = [HEXCOLOR(0x0181dd) CGColor];
         [_downloadButton setTitle:RCLocalizedString(@"StartDownloadFile")
                          forState:UIControlStateNormal];
         [_downloadButton addTarget:self
@@ -417,12 +461,11 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 
 - (RCBaseButton *)openInOtherAppButton {
     if (!_openInOtherAppButton) {
-        _openInOtherAppButton = [[RCBaseButton alloc]
-            initWithFrame:CGRectMake(10, 197 + self.extentLayoutForY, self.view.bounds.size.width - 10 * 2, 40)];
-        _openInOtherAppButton.backgroundColor = HEXCOLOR(0x0099ff);
+        _openInOtherAppButton = [[RCBaseButton alloc] initWithFrame:CGRectZero];
+        _openInOtherAppButton.backgroundColor = RCDynamicColor(@"primary_color", @"0x0099ff", @"0x0099ff");
         _openInOtherAppButton.layer.cornerRadius = 5.0f;
-        _openInOtherAppButton.layer.borderWidth = 0.5f;
-        _openInOtherAppButton.layer.borderColor = [HEXCOLOR(0x0181dd) CGColor];
+//        _openInOtherAppButton.layer.borderWidth = 0.5f;
+//        _openInOtherAppButton.layer.borderColor = [HEXCOLOR(0x0181dd) CGColor];
         [_openInOtherAppButton setTitle:RCLocalizedString(@"OpenFileInOtherApp")
                                forState:UIControlStateNormal];
         [_openInOtherAppButton addTarget:self
@@ -434,15 +477,15 @@ extern NSString *const RCKitDispatchDownloadMediaNotification;
 
 - (RCBaseButton *)cancelButton {
     if (!_cancelButton) {
-        _cancelButton = [[RCBaseButton alloc] initWithFrame:self.downloadButton.frame];
+        _cancelButton = [[RCBaseButton alloc] initWithFrame:CGRectZero];
         [_cancelButton setTitle:RCLocalizedString(@"Close") forState:(UIControlStateNormal)];
         [_cancelButton addTarget:self
                           action:@selector(cancelFileDownload)
                 forControlEvents:UIControlEventTouchUpInside];
-        _cancelButton.backgroundColor = HEXCOLOR(0x0089E5);
+        _cancelButton.backgroundColor = RCDynamicColor(@"primary_color", @"0x0089E5", @"0x0089E5");
         _cancelButton.layer.cornerRadius = 5.0f;
-        _cancelButton.layer.borderWidth = 0.5f;
-        _cancelButton.layer.borderColor = [HEXCOLOR(0x0181dd) CGColor];
+//        _cancelButton.layer.borderWidth = 0.5f;
+//        _cancelButton.layer.borderColor = [HEXCOLOR(0x0181dd) CGColor];
     }
     return _cancelButton;
 }

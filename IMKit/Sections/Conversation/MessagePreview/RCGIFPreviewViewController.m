@@ -33,11 +33,21 @@
 #pragma mark - Life Cycle
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = RCDYCOLOR(0xf0f0f6, 0x000000);
+    self.view.backgroundColor = RCDynamicColor(@"common_background_color", @"0xf0f0f6", @"0x000000");
     [self setNav];
     [self addSubViews];
     [self configModel];
     [self registerNotificationCenter];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+
+    CGRect contentRect = self.view.bounds;
+    if (@available(iOS 11.0, *)) {
+        contentRect = UIEdgeInsetsInsetRect(contentRect, self.view.safeAreaInsets);
+    }
+    self.gifView.frame = contentRect;
 }
 
 #pragma mark - 数据处理
@@ -165,7 +175,7 @@
 
 - (void)setNav {
     //设置左键
-    UIImage *imgMirror = RCResourceImage(@"navigator_btn_back");
+    UIImage *imgMirror = RCDynamicImage(@"navigation_bar_btn_back_img", @"navigator_btn_back");
     imgMirror = [RCSemanticContext imageflippedForRTL:imgMirror];
     self.navigationItem.leftBarButtonItems = [RCKitUtility getLeftNavigationItems:imgMirror title:RCLocalizedString(@"Back") target:self action:@selector(clickBackBtn:)];
 }
@@ -200,22 +210,10 @@
     [RCAlertView showAlertController:title message:message cancelTitle:cancelTitle inViewController:self];
 }
 
-- (CGFloat)getSafeAreaExtraBottomHeight {
-    return [RCKitUtility getWindowSafeAreaInsets].bottom;
-}
-
-- (CGFloat)getDeviceNavBarHeight {
-    return [RCKitUtility getWindowSafeAreaInsets].top;
-}
-
 #pragma mark - Getter & Setter
 - (RCGIFImageView *)gifView {
     if (!_gifView) {
-        CGRect viewFrame = self.view.bounds;
-        CGFloat homeBarHeight = [self getSafeAreaExtraBottomHeight];
-        CGFloat NavBarHeight = [self getDeviceNavBarHeight];
-        _gifView = [[RCGIFImageView alloc]
-            initWithFrame:CGRectMake(0, 0, viewFrame.size.width, viewFrame.size.height - NavBarHeight - homeBarHeight)];
+        _gifView = [[RCGIFImageView alloc] initWithFrame:CGRectZero];
         _gifView.userInteractionEnabled = YES;
         _gifView.contentMode = UIViewContentModeScaleAspectFit;
     }

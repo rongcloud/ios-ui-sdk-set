@@ -157,7 +157,7 @@
     
     NSString *pushContent = nil;
     if (messageContent.destructDuration > 0) {
-        pushContent = NSLocalizedStringFromTable(@"BurnAfterRead", @"RongCloudKit", nil);
+        pushContent = RCLocalizedString(@"BurnAfterRead");
     }
     
     if ([messageContent isKindOfClass:[RCMediaMessageContent class]]) {
@@ -171,7 +171,7 @@
             }
         }
         
-        [[RCIM sharedRCIM] sendMediaMessage:message pushContent:nil pushData:nil progress:nil successBlock:^(RCMessage *successMessage) {
+        [[RCIM sharedRCIM] sendMediaMessage:message pushContent:nil pushData:nil attached:nil progress:nil successBlock:^(RCMessage *successMessage) {
             dispatch_main_async_safe(^{
                 [self removeResendMessage:message.messageId];
                 [self sendAfterTimer];

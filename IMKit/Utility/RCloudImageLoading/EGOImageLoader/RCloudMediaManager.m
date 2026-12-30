@@ -30,6 +30,15 @@
     return _manager;
 }
 
+- (BOOL)shouldDownsizeImage:(UIImage *)image {
+    if (!image.CGImage) {
+        return NO;
+    }
+    CGFloat sourceTotalPixels = (CGFloat)CGImageGetWidth(image.CGImage) * CGImageGetHeight(image.CGImage);
+    CGFloat sourceTotalMB = sourceTotalPixels / pixelsPerMB;
+    return sourceTotalMB >= kDestImageSizeMB;
+}
+
 // 大图缩小：防止渲染的图片所占物理内存过大导致系统回收
 - (void)downsizeImage:(UIImage *)sourceImage
       completionBlock:(nonnull RCDownsizeImageBlock)completionBlock
@@ -41,16 +50,14 @@
         return;
     }
 
-    CGSize sourceResolution;
-    sourceResolution.width = CGImageGetWidth(sourceImage.CGImage);
-    sourceResolution.height = CGImageGetHeight(sourceImage.CGImage);
-
-    CGFloat sourceTotalPixels = sourceResolution.width * sourceResolution.height;
-    CGFloat sourceTotalMB = sourceTotalPixels / pixelsPerMB; // 图片所占物理内存
-    if (sourceTotalMB < kDestImageSizeMB) {
+    if (![self shouldDownsizeImage:sourceImage]) {
         completionBlock(sourceImage, YES);
         return;
     }
+    CGSize sourceResolution;
+    sourceResolution.width = CGImageGetWidth(sourceImage.CGImage);
+    sourceResolution.height = CGImageGetHeight(sourceImage.CGImage);
+    CGFloat sourceTotalPixels = sourceResolution.width * sourceResolution.height;
 
     if (!_imageProcessQueue) {
         _imageProcessQueue = dispatch_queue_create("rc_image_process_queue", DISPATCH_QUEUE_CONCURRENT);
@@ -153,15 +160,14 @@
     });
 }
 - (UIImage *)downsizeImage:(UIImage *)sourceImage {
+    if (![self shouldDownsizeImage:sourceImage]) {
+        return sourceImage;
+    }
     CGSize sourceResolution;
     sourceResolution.width = CGImageGetWidth(sourceImage.CGImage);
     sourceResolution.height = CGImageGetHeight(sourceImage.CGImage);
 
     CGFloat sourceTotalPixels = sourceResolution.width * sourceResolution.height;
-    CGFloat sourceTotalMB = sourceTotalPixels / pixelsPerMB;
-    if (sourceTotalMB < kDestImageSizeMB) {
-        return sourceImage;
-    }
 
     CGFloat imageScale = destTotalPixels / sourceTotalPixels;
     CGSize destResolution;

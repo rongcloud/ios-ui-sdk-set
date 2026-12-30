@@ -28,6 +28,7 @@
 @property (strong, nonatomic) RCSightPlayerView *playerView;
 @property (strong, nonatomic) UILabel *errorTipsLabel;
 @property (strong, nonatomic) RCSightProgressView *progressView;
+@property (nonatomic, assign) BOOL hasCustomLoadingCenter;
 
 @property (weak, nonatomic) id<RCSightPlayerTransport, RCSightPlayerOverlay> transport;
 
@@ -168,7 +169,7 @@
 
 - (void)resetSightPlayer:(BOOL)inactivateAudioSession {
     self.canceling = YES;
-    [self.transport.centerPlayBtn setImage:RCResourceImage(@"play_btn_normal") forState:UIControlStateNormal];
+    [self.transport.centerPlayBtn setImage:RCDynamicImage(@"video_preview_play_btn_normal_img", @"play_btn_normal") forState:UIControlStateNormal];
     [self.errorTipsLabel removeFromSuperview];
     if (!self.isPlaying) {
         return;
@@ -192,7 +193,7 @@
 - (void)showDowndLoadFailedControl {
     dispatch_async(dispatch_get_main_queue(), ^{
         //[self.transport stopIndicatorViewAnimating];
-        [self.transport.centerPlayBtn setImage:RCResourceImage(@"sight_download_failed")
+        [self.transport.centerPlayBtn setImage:RCDynamicImage(@"video_player_sight_download_failed_img", @"sight_download_failed")
                                       forState:UIControlStateNormal];
         self.transport.centerPlayBtn.hidden = NO;
         self.transport.centerPlayBtn.selected = NO;
@@ -214,9 +215,9 @@
     if (!_errorTipsLabel) {
         _errorTipsLabel = [[UILabel alloc] init];
         _errorTipsLabel.font = [UIFont systemFontOfSize:14];
-        _errorTipsLabel.textColor = [UIColor whiteColor];
+        _errorTipsLabel.textColor = RCDynamicColor(@"control_title_white_color", @"0xffffff", @"0xffffff");
         _errorTipsLabel.backgroundColor =
-            [UIColor colorWithPatternImage:RCResourceImage(@"sight_label_shadow")];
+            [UIColor colorWithPatternImage:RCDynamicImage(@"video_player_sight_label_shadow_img", @"sight_label_shadow")];
         NSString *text = RCLocalizedString(@"downloadFailedClickToDownload");
         CGSize textSize = [text sizeWithAttributes:@{NSFontAttributeName : _errorTipsLabel.font}];
         _errorTipsLabel.textAlignment = NSTextAlignmentCenter;
@@ -229,12 +230,15 @@
 - (RCSightProgressView *)progressView {
     if (!_progressView) {
         _progressView = [[RCSightProgressView alloc] initWithFrame:CGRectMake(0, 0, 63, 63)];
-        CGRect bounds = [UIScreen mainScreen].bounds;
+        CGRect bounds = self.view.bounds;
         _progressView.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+        _progressView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                                         UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     }
     return _progressView;
 }
 - (void)setLoadingCenter:(CGPoint)center {
+    self.hasCustomLoadingCenter = YES;
     self.progressView.center = center;
 }
 - (AVAsset *)asset {
@@ -475,8 +479,15 @@
          queryUrl:[self.rcSightURL absoluteString]
          completeBlock:^(NSString *_Nullable token, NSString *_Nullable authInfo) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [weakSelf.view addSubview:weakSelf.progressView];
-                [weakSelf.progressView startIndeterminateAnimation];
+                UIView *playerView = weakSelf.view;
+                RCSightProgressView *progressView = weakSelf.progressView;
+                if (!weakSelf.hasCustomLoadingCenter) {
+                    // The player may finish layout while the progress view is detached.
+                    CGRect bounds = playerView.bounds;
+                    progressView.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+                }
+                [playerView addSubview:progressView];
+                [progressView startIndeterminateAnimation];
             });
             NSMutableURLRequest *urlRequest =
             [NSMutableURLRequest requestWithURL:weakSelf.rcSightURL
@@ -691,7 +702,7 @@
                 CGPoint playBtnCenter = self.transport.centerPlayBtn.center;
                 self.errorTipsLabel.center =
                     CGPointMake(playBtnCenter.x, CGRectGetMaxY(self.transport.centerPlayBtn.frame) + 16);
-                self.errorTipsLabel.text = NSLocalizedStringFromTable(@"VideoExpired", @"RongCloudKit", nil);
+                self.errorTipsLabel.text = RCLocalizedString(@"VideoExpired");
                 [self.view addSubview:self.errorTipsLabel];
                 self.transport.centerPlayBtn.hidden = YES;
             });
@@ -713,7 +724,7 @@
         });
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.transport.centerPlayBtn setImage:RCResourceImage(@"play_btn_normal")
+            [self.transport.centerPlayBtn setImage:RCDynamicImage(@"video_player_sight_play_btn_img", @"play_btn_normal")
                                           forState:UIControlStateNormal];
         });
     }
@@ -740,7 +751,7 @@
 - (void)deviceOrientationDidChange:(NSNotification *)notification {
     UIDeviceOrientation interfaceOrientation = [UIDevice currentDevice].orientation;
     if (interfaceOrientation == UIDeviceOrientationLandscapeLeft || interfaceOrientation == UIDeviceOrientationLandscapeRight || interfaceOrientation == UIDeviceOrientationPortrait){
-        CGRect bounds = [UIScreen mainScreen].bounds;
+        CGRect bounds = self.view.bounds;
         self.progressView.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
         self.errorTipsLabel.center =
             CGPointMake(self.progressView.center.x, self.progressView.center.y + 47);

@@ -17,6 +17,7 @@
 #import "RCDestructCountDownButton.h"
 #import "RCCoreClient+Destructing.h"
 #import "RCBaseScrollView.h"
+#import "RCImageV2Display.h"
 
 @interface RCDestructImageBrowseController () <UIScrollViewDelegate, RCloudImageViewDelegate>
 
@@ -32,8 +33,9 @@
 @property (nonatomic, assign) NSInteger currentIndex;
 //图片列表
 @property (nonatomic, strong) NSMutableArray<RCloudImageView *> *imageViewList;
-@property (nonatomic, strong) NSMutableArray<RCImageMessage *> *imagemessageList;
+@property (nonatomic, strong) NSMutableArray<RCMessageContent *> *imagemessageList;
 @property (nonatomic, strong) NSMutableDictionary *imageProgressList;
+@property (nonatomic, assign) BOOL previewDismissed;
 
 @end
 
@@ -82,12 +84,14 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.previewDismissed = NO;
     [self.navigationController setNavigationBarHidden:YES];
     [[UIApplication sharedApplication] setStatusBarHidden:YES];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    self.previewDismissed = YES;
     [[UIApplication sharedApplication] setStatusBarHidden:NO];
 }
 
@@ -137,7 +141,7 @@
 
 #pragma mark - Private Methods
 - (void)beginDestructing {
-    RCImageMessage *imageMessage = (RCImageMessage *)self.messageModel.content;
+    RCMessageContent *imageMessage = self.messageModel.content;
     if (self.messageModel.messageDirection == MessageDirection_RECEIVE && imageMessage.destructDuration > 0) {
         [[RCCoreClient sharedCoreClient]
             messageBeginDestruct:[[RCCoreClient sharedCoreClient] getMessage:self.messageModel.messageId]];
@@ -214,6 +218,11 @@
 
     for (int i = 0; i < imagearray.count; i++) {
         RCMessageModel *model = imagearray[i];
+        if ([model.content isKindOfClass:RCImageV2Message.class]) {
+            [self.imagemessageList addObject:model.content];
+            [self.imageViewList addObject:[[RCloudImageView alloc] init]];
+            continue;
+        }
         RCImageMessage *imageMessage = (RCImageMessage *)model.content;
         if (imageMessage) {
             [self.imagemessageList addObject:imageMessage];
@@ -230,7 +239,7 @@
                     RCImageMessageProgressView *imageProressView =
                         [[RCImageMessageProgressView alloc] initWithFrame:CGRectMake(0, 0, 135, 135)];
                     imageProressView.label.hidden = YES;
-                    imageProressView.indicatorView.color = [UIColor blackColor];
+                    imageProressView.indicatorView.color = RCDynamicColor(@"conversation_msg_progress_bg_color", @"0x000000", @"0x000000");
                     imageProressView.backgroundColor = [UIColor clearColor];
                     [imageProressView
                         setCenter:CGPointMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2)];
@@ -279,40 +288,46 @@
         RCloudImageView *newImageView = [[RCloudImageView alloc]
             initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, self.view.frame.size.height)];
         newImageView.contentMode = UIViewContentModeScaleAspectFit;
-        newImageView.PlaceholderImage = self.imagemessageList[i].thumbnailImage;
-        newImageView.delegate = self;
-        if (self.imagemessageList[i].localPath.length > 0) {
-            newImageView.PlaceholderImage = self.imagemessageList[i].thumbnailImage;
-            [newImageView setImageURL:[NSURL URLWithString:self.imagemessageList[i].localPath]];
-            [self beginDestructing];
+        if ([self.imagemessageList[i] isKindOfClass:RCImageV2Message.class]) {
+            imageViewList[i] = newImageView;
+            [self loadImageV2ForModel:self.imageArray[i] imageView:newImageView];
         } else {
-
-            if ([self.imagemessageList[i].imageUrl hasPrefix:@"http"]) {
-                RCImageMessageProgressView *imageProressView =
-                    [[RCImageMessageProgressView alloc] initWithFrame:CGRectMake(0, 0, 135, 135)];
-                imageProressView.label.hidden = YES;
-                imageProressView.indicatorView.color = [UIColor blackColor];
-                imageProressView.backgroundColor = [UIColor clearColor];
-                [imageProressView
-                    setCenter:CGPointMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2)];
-                if (self.imagemessageList[i].imageUrl) {
-                    [self.imageProgressList setObject:imageProressView forKey:self.imagemessageList[i].imageUrl];
-                }
-
-                [newImageView addSubview:imageProressView];
-                //判断是否已加载
-                if ([[RCloudImageLoader sharedImageLoader]
-                        hasLoadedImageURL:[NSURL URLWithString:self.imagemessageList[i].imageUrl]]) {
-                    [newImageView setImageURL:[NSURL URLWithString:self.imagemessageList[i].imageUrl]];
-                    [self beginDestructing];
-                } else {
-                    newImageView.PlaceholderImage = self.imagemessageList[i].thumbnailImage;
-                    [imageProressView startAnimating];
-                    [newImageView setImageURL:[NSURL URLWithString:self.imagemessageList[i].imageUrl]];
-                }
+            RCImageMessage *imageMessage = (RCImageMessage *)self.imagemessageList[i];
+            newImageView.PlaceholderImage = imageMessage.thumbnailImage;
+            newImageView.delegate = self;
+            if (imageMessage.localPath.length > 0) {
+                newImageView.PlaceholderImage = imageMessage.thumbnailImage;
+                [newImageView setImageURL:[NSURL URLWithString:imageMessage.localPath]];
+                [self beginDestructing];
             } else {
 
-                newImageView.image = imageView.image;
+                if ([imageMessage.imageUrl hasPrefix:@"http"]) {
+                    RCImageMessageProgressView *imageProressView =
+                        [[RCImageMessageProgressView alloc] initWithFrame:CGRectMake(0, 0, 135, 135)];
+                    imageProressView.label.hidden = YES;
+                    imageProressView.indicatorView.color = RCDynamicColor(@"conversation_msg_progress_bg_color", @"0x000000", @"0x000000");
+                    imageProressView.backgroundColor = [UIColor clearColor];
+                    [imageProressView
+                        setCenter:CGPointMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2)];
+                    if (imageMessage.imageUrl) {
+                        [self.imageProgressList setObject:imageProressView forKey:imageMessage.imageUrl];
+                    }
+
+                    [newImageView addSubview:imageProressView];
+                    //判断是否已加载
+                    if ([[RCloudImageLoader sharedImageLoader]
+                            hasLoadedImageURL:[NSURL URLWithString:imageMessage.imageUrl]]) {
+                        [newImageView setImageURL:[NSURL URLWithString:imageMessage.imageUrl]];
+                        [self beginDestructing];
+                    } else {
+                        newImageView.PlaceholderImage = imageMessage.thumbnailImage;
+                        [imageProressView startAnimating];
+                        [newImageView setImageURL:[NSURL URLWithString:imageMessage.imageUrl]];
+                    }
+                } else {
+
+                    newImageView.image = imageView.image;
+                }
             }
         }
         [self resizeSubviews:newImageView];
@@ -335,6 +350,61 @@
         imagesrcoll.maximumZoomScale = 4.0;
         [imagesrcoll setZoomScale:1.0];
     }
+}
+
+- (void)loadImageV2ForModel:(RCMessageModel *)model imageView:(RCloudImageView *)imageView {
+    RCImageV2Message *content = (RCImageV2Message *)model.content;
+    UIImage *image = [RCImageV2Display localImage:[RCImageV2Display imageOfType:RCImageTypeLarge content:content]];
+    if (image) {
+        imageView.image = image;
+        [self beginDestructing];
+        return;
+    }
+    imageView.image = [RCImageV2Display localImage:[RCImageV2Display imageOfType:RCImageTypeSmall content:content]];
+    RCImageMessageProgressView *progressView =
+        [[RCImageMessageProgressView alloc] initWithFrame:CGRectMake(0, 0, 135, 135)];
+    progressView.label.hidden = YES;
+    progressView.label.frame = CGRectMake(0, 75, 135, 30);
+    progressView.center = CGPointMake(CGRectGetMidX(imageView.bounds), CGRectGetMidY(imageView.bounds));
+    progressView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                                    UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [imageView addSubview:progressView];
+    [progressView startAnimating];
+    RCImageV2DownloadOption *option = [RCImageV2DownloadOption defaultOption];
+    option.imageType = RCImageTypeLarge;
+    __weak typeof(self) weakSelf = self;
+    [[RCCoreClient sharedCoreClient] downloadMediaMessage:[RCImageV2Display messageForModel:model]
+        option:option
+        progressBlock:nil
+        successBlock:^(RCMessage *message) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [progressView stopAnimating];
+                if (!weakSelf || weakSelf.previewDismissed || weakSelf.messageModel != model) {
+                    return;
+                }
+                model.content = message.content;
+                RCImageV2Message *downloadedContent = (RCImageV2Message *)message.content;
+                UIImage *image = [RCImageV2Display localImage:
+                    [RCImageV2Display imageOfType:RCImageTypeLarge content:downloadedContent]];
+                if (image) {
+                    [progressView removeFromSuperview];
+                    imageView.image = image;
+                    [weakSelf resizeSubviews:imageView];
+                    [weakSelf beginDestructing];
+                } else {
+                    progressView.label.hidden = NO;
+                    progressView.label.text = RCLocalizedString(@"ImageLoadFailed");
+                }
+            });
+        }
+        errorBlock:^(RCErrorCode code) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [progressView stopAnimating];
+                progressView.label.hidden = NO;
+                progressView.label.text = RCLocalizedString(@"ImageLoadFailed");
+            });
+        }
+        cancelBlock:nil];
 }
 
 //调整图片大小
@@ -393,7 +463,7 @@
     }
 
     if ([imageUrl hasPrefix:@"http"]) {
-        UIImage *image = RCResourceImage(@"broken");
+        UIImage *image = RCDynamicImage(@"conversation_msg_cell_image_broken_img", @"broken");
         imageView.image = nil;
         RCBaseImageView *imageViewTip = [[RCBaseImageView alloc] initWithImage:image];
         [imageViewTip setFrame:CGRectMake(0, 0, 81, 60)];
@@ -403,10 +473,10 @@
                                                                        self.view.frame.size.height / 2 + 44, 150, 30)];
         failLabel.text = RCLocalizedString(@"ImageLoadFailed");
         failLabel.textAlignment = NSTextAlignmentCenter;
-        failLabel.textColor = HEXCOLOR(0x999999);
+        failLabel.textColor = RCDynamicColor(@"text_secondary_color", @"0x999999", @"0x999999");
         [imageView addSubview:failLabel];
     } else {
-        UIImage *image = RCResourceImage(@"exclamation");
+        UIImage *image = RCDynamicImage(@"image_preview_exclamation_img", @"exclamation");
         imageView.image = nil;
         RCBaseImageView *imageViewTip = [[RCBaseImageView alloc] initWithImage:image];
         [imageViewTip setFrame:CGRectMake(0, 0, 71, 71)];
@@ -417,7 +487,7 @@
                                                       self.view.frame.size.height / 2 + 49.5, 150, 30)];
         failLabel.text = RCLocalizedString(@"ImageHasBeenDeleted");
         failLabel.textAlignment = NSTextAlignmentCenter;
-        failLabel.textColor = HEXCOLOR(0x999999);
+        failLabel.textColor = RCDynamicColor(@"text_secondary_color", @"0x999999", @"0x999999");
         [imageView addSubview:failLabel];
     }
 }
@@ -439,7 +509,7 @@
 - (RCBaseScrollView *)scrollView {
     if (_scrollView == nil) {
         _scrollView = [[RCBaseScrollView alloc] initWithFrame:self.view.bounds];
-        [_scrollView setBackgroundColor:[UIColor blackColor]];
+        [_scrollView setBackgroundColor:RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000")];
         [_scrollView setDelegate:self];
         [_scrollView setPagingEnabled:YES];
         [_scrollView setShowsHorizontalScrollIndicator:NO];
@@ -459,7 +529,7 @@
 - (UIView *)backView {
     if (_backView == nil) {
         _backView = [[UIView alloc] init];
-        _backView.backgroundColor = [UIColor blackColor];
+        _backView.backgroundColor = RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000");
     }
     return _backView;
 }

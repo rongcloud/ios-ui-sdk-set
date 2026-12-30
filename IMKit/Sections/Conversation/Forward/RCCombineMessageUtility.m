@@ -83,19 +83,10 @@
             return NO;
         }
         NSArray *whiteList = @[
-            RCTextMessageTypeIdentifier,
-            @"RC:ImgTextMsg",
-            @"RC:StkMsg",
-            @"RC:CardMsg",
-            @"RC:LBSMsg",
-            RCSightMessageTypeIdentifier,
-            RCImageMessageTypeIdentifier,
-            RCFileMessageTypeIdentifier,
-            RCCombineMessageTypeIdentifier,
-            RCHQVoiceMessageTypeIdentifier,
-            RCVoiceMessageTypeIdentifier,
-            RCGIFMessageTypeIdentifier,
-            @"RC:VCSummary"
+            RCTextMessageTypeIdentifier, @"RC:ImgTextMsg", @"RC:StkMsg", @"RC:CardMsg", @"RC:LBSMsg",
+            RCSightMessageTypeIdentifier, RCImageMessageTypeIdentifier, RCImageV2MessageTypeIdentifier,
+            RCFileMessageTypeIdentifier, RCCombineMessageTypeIdentifier, RCHQVoiceMessageTypeIdentifier,
+            RCVoiceMessageTypeIdentifier, RCGIFMessageTypeIdentifier, @"RC:VCSummary"
         ];
         if (![whiteList containsObject:model.objectName] || model.content.destructDuration > 0) {
             return NO;
@@ -118,19 +109,10 @@
             return NO;
         }
         NSArray *whiteList = @[
-            RCTextMessageTypeIdentifier,
-            @"RC:ImgTextMsg",
-            @"RC:StkMsg",
-            @"RC:CardMsg",
-            @"RC:LBSMsg",
-            RCSightMessageTypeIdentifier,
-            RCImageMessageTypeIdentifier,
-            RCFileMessageTypeIdentifier,
-            RCCombineMessageTypeIdentifier,
-            RCHQVoiceMessageTypeIdentifier,
-            RCVoiceMessageTypeIdentifier,
-            RCGIFMessageTypeIdentifier,
-            RCReferenceMessageTypeIdentifier
+            RCTextMessageTypeIdentifier, @"RC:ImgTextMsg", @"RC:StkMsg", @"RC:CardMsg", @"RC:LBSMsg",
+            RCSightMessageTypeIdentifier, RCImageMessageTypeIdentifier, RCImageV2MessageTypeIdentifier,
+            RCFileMessageTypeIdentifier, RCCombineMessageTypeIdentifier, RCHQVoiceMessageTypeIdentifier,
+            RCVoiceMessageTypeIdentifier, RCGIFMessageTypeIdentifier, RCReferenceMessageTypeIdentifier
         ];
         if (![whiteList containsObject:model.objectName] || model.content.destructDuration > 0) {
             return NO;

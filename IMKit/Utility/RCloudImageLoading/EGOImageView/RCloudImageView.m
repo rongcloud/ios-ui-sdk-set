@@ -26,9 +26,11 @@
 
 #import "RCloudImageView.h"
 #import <RongIMLibCore/RongIMLibCore.h>
-#import "RCloudMediaManager.h"
 #import "RCloudImageLoader.h"
-#import "RCloudCache.h"
+
+@interface RCloudImageView ()
+@property (nonatomic, assign) NSUInteger imageRequestID;
+@end
 
 @implementation RCloudImageView
 @synthesize imageURL, placeholderImage, delegate;
@@ -55,6 +57,7 @@
 }
 - (void)setImageURL:(NSURL *)aURL {
     //    self.contentMode = UIViewContentModeScaleAspectFill;
+    self.imageRequestID++;
     if (imageURL) {
         [[RCloudImageLoader sharedImageLoader] removeObserver:self forURL:imageURL];
         imageURL = nil;
@@ -69,79 +72,34 @@
     [self p_downloadImage];
 }
 
-- (void)p_downloadImage{
-    if (!imageURL.scheme || [imageURL.scheme.lowercaseString isEqualToString:@"file"]) {
-        NSString *path = imageURL.absoluteString;
-        if ([path length] > 0) {
-            path = [RCUtilities getCorrectedFilePath:path];
-            UIImage *anImage = [[UIImage alloc] initWithContentsOfFile:path];
-            if (anImage) {
-                // 图片特别小时会立即返回，可以正常显示，如果图片特别大则是异步返回，图片由小块最后生成原图
-                [[RCloudMediaManager sharedManager] downsizeImage:anImage
-                    completionBlock:^(UIImage *image, BOOL doNothing) {
-                        if (image) {
-                            if ([NSThread isMainThread]) {
-                                self.image = image;
-                            } else {
-                                dispatch_async(dispatch_get_main_queue(), ^{
-                                    self.image = image;
-                                    if ([self.delegate respondsToSelector:@selector(imageViewLoadedImage:)]) {
-                                        [self.delegate imageViewLoadedImage:self];
-                                    }
-                                });
-                            }
-                        }
-                        if (!doNothing && image) {
-                            NSData *imageResource = UIImagePNGRepresentation(image);
-                            [imageResource writeToFile:path atomically:YES];
-                        }
-
-                    }
-                    progressBlock:^(UIImage *image, BOOL doNothing){
-
-                    }];
-                return;
-            }
-        } else {
-            self.image = self.placeholderImage;
-            return;
-        }
+- (void)p_downloadImage {
+    NSURL *requestURL = self.imageURL;
+    NSUInteger requestID = self.imageRequestID;
+    if (!requestURL.scheme || requestURL.isFileURL) {
+        NSString *path = [RCUtilities getCorrectedFilePath:requestURL.absoluteString];
+        [self displayImage:nil sourceData:nil sourcePath:path requestURL:requestURL requestID:requestID];
+        return;
     }
-
     [[RCloudImageLoader sharedImageLoader] removeObserver:self];
-    UIImage *anImage = [[RCloudImageLoader sharedImageLoader] imageForURL:imageURL shouldLoadWithObserver:self];
-
-    if (anImage) {
-        [[RCloudMediaManager sharedManager] downsizeImage:anImage
-            completionBlock:^(UIImage *image, BOOL doNothing) {
-                if (image) {
-                    if ([NSThread isMainThread]) {
-                        self.image = image;
-                        if ([self.delegate respondsToSelector:@selector(imageViewLoadedImage:)]) {
-                            [self.delegate imageViewLoadedImage:self];
-                        }
-                    } else {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            self.image = image;
-                            if ([self.delegate respondsToSelector:@selector(imageViewLoadedImage:)]) {
-                                [self.delegate imageViewLoadedImage:self];
-                            }
-                        });
-                    }
-                    if (!doNothing) {
-                        NSData *imageResource = UIImagePNGRepresentation(image);
-                        NSString *imagePath = [[RCloudImageLoader sharedImageLoader] cachePathForURL:imageURL];
-                        [imageResource writeToFile:imagePath atomically:YES];
-                    }
-                }
-            }
-            progressBlock:^(UIImage *image, BOOL doNothing){
-
-            }];
-
+    UIImage *image = [[RCloudImageLoader sharedImageLoader] imageForURL:requestURL shouldLoadWithObserver:self];
+    if (image) {
+        NSString *path = [[RCloudImageLoader sharedImageLoader] cachePathForURL:requestURL];
+        [self displayImage:image sourceData:nil sourcePath:path requestURL:requestURL requestID:requestID];
     } else {
         self.image = self.placeholderImage;
     }
+}
+
+- (void)displayImage:(UIImage *)image sourceData:(NSData *)data sourcePath:(NSString *)path
+         requestURL:(NSURL *)URL requestID:(NSUInteger)requestID {
+    [[RCloudImageLoader sharedImageLoader] loadDisplayImage:image sourceData:data sourcePath:path completion:^(UIImage *result) {
+        if (![self p_isCurrentImageRequest:requestID URL:URL]) return;
+        self.image = result ?: self.placeholderImage;
+        if (result && [self.delegate respondsToSelector:@selector(imageViewLoadedImage:)]) {
+            [self.delegate imageViewLoadedImage:self];
+        }
+        [self setNeedsDisplay];
+    }];
 }
 
 - (NSData *)originalImageData {
@@ -156,6 +114,7 @@
 #pragma mark Image loading
 
 - (void)cancelImageLoad {
+    self.imageRequestID++;
     [[RCloudImageLoader sharedImageLoader] cancelLoadForURL:self.imageURL];
     [[RCloudImageLoader sharedImageLoader] removeObserver:self forURL:self.imageURL];
 }
@@ -166,22 +125,13 @@
     if (![self.imageURL isEqual:notifyURL]) return;
     UIImage *anImage = [notification userInfo][@"image"];
     if (!anImage || ![anImage isKindOfClass:[UIImage class]]) return;
-    [[RCloudMediaManager sharedManager] downsizeImage:anImage
-                                      completionBlock:^(UIImage *image, BOOL doNothing) {
-        if (!image || ![self.imageURL isEqual:notifyURL]) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.image = image;
-            if ([self.delegate respondsToSelector:@selector(imageViewLoadedImage:)]) {
-                [self.delegate imageViewLoadedImage:self];
-            }
-            [self setNeedsDisplay];
-        });
-        if (!doNothing) {
-            NSData *imageResource = UIImagePNGRepresentation(image);
-            NSString *imagePath = [[RCloudImageLoader sharedImageLoader] cachePathForURL:self.imageURL];
-            [imageResource writeToFile:imagePath atomically:YES];
-        }
-    } progressBlock:^(UIImage *image, BOOL doNothing){}];
+    NSData *data = [notification userInfo][@"originalImageData"];
+    NSString *path = data ? nil : [[RCloudImageLoader sharedImageLoader] cachePathForURL:notifyURL];
+    [self displayImage:anImage sourceData:data sourcePath:path requestURL:notifyURL requestID:self.imageRequestID];
+}
+
+- (BOOL)p_isCurrentImageRequest:(NSUInteger)requestID URL:(NSURL *)requestURL {
+    return self.imageRequestID == requestID && [self.imageURL isEqual:requestURL];
 }
 
 - (void)imageLoaderDidFailToLoad:(NSNotification *)notification {

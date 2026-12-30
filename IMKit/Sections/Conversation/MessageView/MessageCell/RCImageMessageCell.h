@@ -18,4 +18,7 @@
 /// 显示发送进度的View
 @property (nonatomic, strong) RCImageMessageProgressView *progressView;
 
+/// ImageV2 小缩略图是否正在下载或生成；加载期间会忽略图片气泡点击。
+@property (nonatomic, assign, getter=isThumbnailLoading) BOOL thumbnailLoading;
+
 @end

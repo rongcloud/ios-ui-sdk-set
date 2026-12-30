@@ -24,15 +24,19 @@
 
 #pragma mark - Super Methods
 - (void)layoutSubviews {
-    self.indicatorView.center = CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2);
+    self.indicatorView.center = [self indicatorCenterForSize:self.frame.size];
 }
 
 - (void)setFrame:(CGRect)frame {
     [super setFrame:frame];
-    [_indicatorView setCenter:CGPointMake(frame.size.width / 2, frame.size.height / 2)];
+    _indicatorView.center = [self indicatorCenterForSize:frame.size];
 }
 
 #pragma mark - Public Methods
+- (CGPoint)indicatorCenterForSize:(CGSize)size {
+    return CGPointMake(size.width / 2, size.height / 2);
+}
+
 - (void)startAnimating {
     [self.indicatorView startAnimating];
 }

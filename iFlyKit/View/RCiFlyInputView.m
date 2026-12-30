@@ -24,6 +24,8 @@
 @property (nonatomic, strong) UIImageView *imageView;
 @property (nonatomic, strong) UIImageView *backImageView;
 @property (nonatomic, strong) UIView *bottomView;
+@property (nonatomic, strong) UIView *topLine;
+@property (nonatomic, strong) UIView *middleLine;
 @property (nonatomic, assign) BOOL firstHasText;
 
 @property (nonatomic, strong) IFlySpeechRecognizer *speechRecognizer;
@@ -38,27 +40,25 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        [self configUIWithFrame:frame];
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [self configUI];
         self.result = [NSMutableString new];
         self.firstHasText = NO;
     }
     return self;
 }
 
-- (void)configUIWithFrame:(CGRect)frame {
-    self.backgroundColor = [UIColor colorWithRed:244.0 / 255 green:244.0 / 255 blue:246.0 / 255 alpha:1];
-    CGSize size = frame.size;
-
-    self.bottomView = [[UIView alloc] initWithFrame:CGRectMake(0, size.height - 40, size.width, size.height)];
+- (void)configUI {
+    self.bottomView = [[UIView alloc] init];
     self.backgroundColor = [UIColor colorWithRed:254 / 255.0 green:254 / 255.0 blue:254 / 255.0 alpha:1];
 
-    UIView *topLine = [[UIView alloc] initWithFrame:CGRectMake(0, 0, size.width, 1)];
-    topLine.backgroundColor = [UIColor colorWithRed:231.0 / 255 green:231.0 / 255 blue:231.0 / 255 alpha:1];
+    self.topLine = [[UIView alloc] init];
+    self.topLine.backgroundColor = [UIColor colorWithRed:231.0 / 255 green:231.0 / 255 blue:231.0 / 255 alpha:1];
 
-    UIView *middleLine = [[UIView alloc] initWithFrame:CGRectMake(size.width / 2.0 - 0.5, 8, 1, 40 - 16)];
-    middleLine.backgroundColor = [UIColor colorWithRed:231.0 / 255 green:231.0 / 255 blue:231.0 / 255 alpha:1];
+    self.middleLine = [[UIView alloc] init];
+    self.middleLine.backgroundColor = self.topLine.backgroundColor;
 
-    UIButton *clearButton = [[UIButton alloc] initWithFrame:CGRectMake(0, 0, size.width / 2.0, 40)];
+    UIButton *clearButton = [[UIButton alloc] init];
     [clearButton setTitle:RCLocalizedString(@"Clear") forState:UIControlStateNormal];
     clearButton.titleLabel.font = [UIFont systemFontOfSize:16.f];
     [clearButton setTitleColor:[UIColor colorWithRed:130.0 / 255 green:130.0 / 255 blue:130.0 / 255 alpha:1]
@@ -67,7 +67,7 @@
     clearButton.backgroundColor = [UIColor clearColor];
     self.clearButton = clearButton;
 
-    UIButton *sendButton = [[UIButton alloc] initWithFrame:CGRectMake(size.width / 2.0, 0, size.width / 2.0, 40)];
+    UIButton *sendButton = [[UIButton alloc] init];
     [sendButton setTitle:RCLocalizedString(@"Send") forState:UIControlStateNormal];
     sendButton.titleLabel.font = [UIFont systemFontOfSize:16.f];
     [sendButton addTarget:self action:@selector(sendEvent) forControlEvents:UIControlEventTouchUpInside];
@@ -75,14 +75,8 @@
                      forState:UIControlStateNormal];
     sendButton.backgroundColor = [UIColor clearColor];
     self.sendButton = sendButton;
-    
-    if ([RCKitUtility isRTL]) {
-        self.clearButton.frame = CGRectMake(size.width / 2.0, 0, size.width / 2.0, 40);
-        self.sendButton.frame = CGRectMake(0, 0, size.width / 2.0, 40);
-    }
 
-    CGFloat backImgViewX = self.frame.size.width / 2.0 - 104 / 2.0;
-    UIImageView *backImgView = [[UIImageView alloc] initWithFrame:CGRectMake(backImgViewX, 43, 104, 90)];
+    UIImageView *backImgView = [[UIImageView alloc] init];
     UITapGestureRecognizer *imgViewTap =
         [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(imageViewTap)];
     [backImgView addGestureRecognizer:imgViewTap];
@@ -97,13 +91,27 @@
     [self resetMicroPhoneStatus];
 
     [backImgView addSubview:imageView];
-    [self.bottomView addSubview:topLine];
-    [self.bottomView addSubview:middleLine];
+    [self.bottomView addSubview:self.topLine];
+    [self.bottomView addSubview:self.middleLine];
     [self.bottomView addSubview:sendButton];
     [self.bottomView addSubview:clearButton];
     [self addSubview:self.bottomView];
     [self addSubview:backImgView];
     [self showBottom:NO];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = CGRectGetWidth(self.bounds);
+    CGFloat halfWidth = width / 2.0;
+    CGFloat barHeight = 40;
+    self.bottomView.frame = CGRectMake(0, CGRectGetHeight(self.bounds) - barHeight, width, barHeight);
+    self.topLine.frame = CGRectMake(0, 0, width, 1);
+    self.middleLine.frame = CGRectMake(halfWidth - 0.5, 8, 1, barHeight - 16);
+    BOOL isRTL = [RCKitUtility isRTL];
+    self.clearButton.frame = CGRectMake(isRTL ? halfWidth : 0, 0, halfWidth, barHeight);
+    self.sendButton.frame = CGRectMake(isRTL ? 0 : halfWidth, 0, halfWidth, barHeight);
+    self.backImageView.frame = CGRectMake((width - 104) / 2.0, 43, 104, 90);
 }
 
 - (void)imageViewTap {
@@ -122,7 +130,6 @@
         if (frame.size.width != inputBarWidth) {
             frame.size.width = inputBarWidth;
             self.frame = frame;
-            self.backImageView.center = CGPointMake(inputBarWidth / 2, self.backImageView.center.y);
         }
         [self showBottom:NO];
         [self stopVoicePlayerIfNeed];

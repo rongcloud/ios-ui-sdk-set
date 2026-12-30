@@ -41,6 +41,9 @@
 //是否处于阅后即焚模式
 @property (nonatomic, assign) BOOL destructMessageMode;
 
+/// 线程详情输入栏使用 Figma 的左右留白。
+@property (nonatomic, assign) BOOL threadInputBarStyle;
+
 // 隐藏表情按钮
 @property(nonatomic, assign) BOOL hideEmojiButton;
 

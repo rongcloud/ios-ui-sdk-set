@@ -26,6 +26,10 @@
 #import "RCKitListenerManager.h"
 #import "RCMessageNotificationHelper.h"
 #import "RCIMNotificationDataContext.h"
+#import "RCInfoProvider.h"
+#import "RCInfoManagement.h"
+#import "RCMessageReactionManager.h"
+#import <RongIMLibCore/RCUnknownMessage.h>
 
 NSString *const RCKitDispatchMessageNotification = @"RCKitDispatchMessageNotification";
 NSString *const RCKitDispatchTypingMessageNotification = @"RCKitDispatchTypingMessageNotification";
@@ -41,9 +45,16 @@ NSString *const RCKitDispatchMessageReceiptResponseNotification = @"RCKitDispatc
 NSString *const RCKitMessageDestructingNotification = @"RCKitMessageDestructingNotification";
 NSString *const RCKitDispatchConversationStatusChangeNotification =
     @"RCKitDispatchConversationStatusChangeNotification";
+NSString *const RCKitDispatchConversationDraftUpdateNotification =
+    @"RCKitDispatchConversationDraftUpdateNotification";
+NSString *const RCKitDispatchMessagesModifiedNotification = @"RCKitDispatchMessagesModifiedNotification";
+
+NSString *const RCKitConversationCellOnlineStatusUpdateNotification = @"RCKitConversationCellOnlineStatusUpdateNotification";
+NSString *const RCKitUserOnlineStatusChangedNotification = @"RCKitUserOnlineStatusChangedNotification";
+NSString *const RCKitUserOnlineStatusChangedUserIdsKey = @"RCKitUserOnlineStatusChangedUserIdsKey";
 
 @interface RCIM () <RCIMClientReceiveMessageDelegate, RCConnectionStatusChangeDelegate, RCMessageDestructDelegate,
-                    RCConversationStatusChangeDelegate>
+                    RCConversationStatusChangeDelegate, RCUltraGroupMessageChangeDelegate>
 @property (nonatomic, copy) NSString *appKey;
 @property (nonatomic, strong) NSDate *notificationQuietBeginTime;
 @property (nonatomic, strong) NSDate *notificationQuietEndTime;
@@ -53,7 +64,7 @@ NSString *const RCKitDispatchConversationStatusChangeNotification =
 @end
 
 static RCIM *__rongUIKit = nil;
-static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
+static NSString *const RCIMKitVersion = @"5.50.0_opensource";
 @implementation RCIM
 
 + (instancetype)sharedRCIM {
@@ -82,7 +93,7 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
     [[RCCoreClient sharedCoreClient] setCurrentUserInfo:currentUserInfo];
     if (currentUserInfo) {
         [[RCUserInfoCacheManager sharedManager] updateUserInfo:currentUserInfo forUserId:currentUserInfo.userId];
-        [RCUserInfoCacheManager sharedManager].currentUserId = currentUserInfo.userId;
+        [RCInfoProvider sharedManager].currentUserId = currentUserInfo.userId;
     }
 }
 
@@ -93,12 +104,8 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
 - (void)setGroupUserInfoDataSource:(id<RCIMGroupUserInfoDataSource>)groupUserInfoDataSource {
     _groupUserInfoDataSource = groupUserInfoDataSource;
     if (groupUserInfoDataSource) {
-        [RCUserInfoCacheManager sharedManager].groupUserInfoEnabled = YES;
+        [RCInfoProvider sharedManager].groupUserInfoEnabled = YES;
     }
-}
-
-- (void)initWithAppKey:(NSString *)appKey {
-    [self initWithAppKey:appKey option:nil];
 }
 
 - (void)initWithAppKey:(NSString *)appKey option:(RCInitOption *)option {
@@ -130,10 +137,11 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
                                                object:nil];
 
     [self registerMessageType:RCUserInfoUpdateMessage.class];
-    [RCUserInfoCacheManager sharedManager].appKey = appKey;
+    [RCInfoProvider sharedManager].appKey = appKey;
 
     [[RongIMKitExtensionManager sharedManager] initWithAppKey:appKey];
     [[RCCoreClient sharedCoreClient] setRCConversationStatusChangeDelegate:self];
+    [[RCChannelClient sharedChannelManager] addUltraGroupMessageChangeDelegate:self];
 }
 
 - (void)setReceiveMessageDelegate:(id<RCIMReceiveMessageDelegate>)receiveMessageDelegate {
@@ -217,7 +225,7 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
                  success:(void (^)(NSString *userId))successBlock
                    error:(void (^)(RCConnectErrorCode errorCode))errorBlock {
     [[RCCoreClient sharedCoreClient] connectWithToken:token timeLimit:timeLimit dbOpened:dbOpenedBlock success:^(NSString *userId) {
-            [RCUserInfoCacheManager sharedManager].currentUserId = userId;
+        [RCInfoProvider sharedManager].currentUserId = userId;
             if (successBlock) {
                 successBlock(userId);
             }
@@ -236,7 +244,7 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
         } error:^(RCConnectErrorCode errorCode) {
             NSString *userId = [[RCCoreClient sharedCoreClient].currentUserInfo.userId copy];
             if (userId) {
-                [RCUserInfoCacheManager sharedManager].currentUserId = userId;
+                [RCInfoProvider sharedManager].currentUserId = userId;
             }
             if (errorBlock != nil)
                 errorBlock(errorCode);
@@ -408,6 +416,9 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
 }
 
 - (BOOL)p_updateUserInfoCache:(RCMessageContent *)messageContent{
+    if ([RCIM sharedRCIM].currentDataSourceType == RCDataSourceTypeInfoManagement) {
+        return NO;
+    }
     RCUserInfo *senderUserInfo = messageContent.senderUserInfo;
     NSString *senderUserId = senderUserInfo.userId;
     if (senderUserId.length > 0 && ![senderUserId isEqualToString:[RCCoreClient sharedCoreClient].currentUserInfo.userId]) {
@@ -459,17 +470,15 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
         return YES;
     }
     
-    BOOL isCustomMessageAlert = YES;
-    // 不入库的不响铃，不本地通知提醒 此处不要return
-    if (!([[message.content class] persistentFlag] & MessagePersistent_ISPERSISTED)) {
-        isCustomMessageAlert = NO;
+    BOOL isUnkownMessage = [RCKitUtility isUnkownMessage:message.messageId content:message.content];
+    // 不入库的消息默认不响铃、不本地通知；开启未知消息通知时允许 RCUnknownMessage 提醒。
+    if (!([[message.content class] persistentFlag] & MessagePersistent_ISPERSISTED) &&
+        !(RCKitConfigCenter.message.showUnkownMessageNotificaiton && isUnkownMessage)) {
+        return YES;
     }
-    // 不识别消息的综合判断
-    if (RCKitConfigCenter.message.showUnkownMessageNotificaiton && message.messageId > 0 && !message.content) {
-        isCustomMessageAlert = YES;
-    }
-    
-    if (!isCustomMessageAlert) {
+
+    // 未知消息不展示通知时，不提醒
+    if (!RCKitConfigCenter.message.showUnkownMessageNotificaiton && isUnkownMessage) {
         return YES;
     }
     
@@ -582,13 +591,17 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
     }
 }
 
-- (void)messageDidRecall:(RCMessage *)message {
+- (void)p_postRecallMessageNotifications:(RCMessage *)message {
     [[NSNotificationCenter defaultCenter] postNotificationName:RCKitDispatchRecallMessageNotification
                                                         object:@(message.messageId)
                                                       userInfo:nil];
     [[NSNotificationCenter defaultCenter] postNotificationName:RCKitDispatchRecallMessageDetailNotification
                                                         object:message
                                                       userInfo:nil];
+}
+
+- (void)messageDidRecall:(RCMessage *)message {
+    [self p_postRecallMessageNotifications:message];
     for (id<RCIMReceiveMessageDelegate> delegate in [[RCKitListenerManager sharedManager] allReceiveMessageDelegates]) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -712,6 +725,10 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
     return [[RCCoreClient sharedCoreClient] getConnectionStatus];
 }
 
+- (NSArray<RCMessageReactionUsageInfo *> *)getFrequentlyUsedMessageReactionsWithCount:(NSInteger)count {
+    return [[RCMessageReactionManager sharedManager] getFrequentlyUsedReactionsWithCount:count];
+}
+
 - (void)delayNotifyUnConnectedStatus {
     RCConnectionStatus status = [[RCCoreClient sharedCoreClient] getConnectionStatus];
     if (ConnectionStatus_NETWORK_UNAVAILABLE == status || ConnectionStatus_UNKNOWN == status ||
@@ -726,16 +743,27 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
     _enablePersistentUserInfoCache = enablePersistentUserInfoCache;
     NSString *userId = [[RCCoreClient sharedCoreClient].currentUserInfo.userId copy];
     if (enablePersistentUserInfoCache && userId) {
-        [RCUserInfoCacheManager sharedManager].currentUserId = userId;
+        [RCInfoProvider sharedManager].currentUserId = userId;
     }
 }
 
 - (RCUserInfo *)getUserInfoCache:(NSString *)userId {
-    return [[RCUserInfoCacheManager sharedManager] getUserInfoFromCacheOnly:userId];
+    return [[RCUserInfoCacheManager sharedManager] getUserInfo:userId];
+}
+//从cache和用户信息提供者取
+- (void)getUserInfo:(NSString *)userId complete:(void (^)(RCUserInfo *userInfo))completeBlock {
+    RCUserInfo *user = [[RCUserInfoCacheManager sharedManager] getUserInfoFromCacheOnly:userId];
+    if (user) {
+        if (completeBlock) {
+            completeBlock(user);
+        }
+    } else {
+        [[RCUserInfoCacheManager sharedManager] getUserInfo:userId
+                                                   complete:completeBlock];
+    }
 }
 
 - (void)refreshUserInfoCache:(RCUserInfo *)userInfo withUserId:(NSString *)userId {
-    //    [[RCUserInfoCacheManager sharedManager] clearUserInfoNetworkCacheOnly:userId];
     [[RCUserInfoCacheManager sharedManager] updateUserInfo:userInfo forUserId:userId];
 }
 
@@ -744,7 +772,7 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
 }
 
 - (RCGroup *)getGroupInfoCache:(NSString *)groupId {
-    return [[RCUserInfoCacheManager sharedManager] getGroupInfoFromCacheOnly:groupId];
+    return [[RCUserInfoCacheManager sharedManager] getGroupInfo:groupId];
 }
 
 - (void)refreshGroupInfoCache:(RCGroup *)groupInfo withGroupId:(NSString *)groupId {
@@ -756,7 +784,7 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
 }
 
 - (RCUserInfo *)getGroupUserInfoCache:(NSString *)userId withGroupId:(NSString *)groupId {
-    return [[RCUserInfoCacheManager sharedManager] getUserInfoFromCacheOnly:userId inGroupId:groupId];
+    return [[RCUserInfoCacheManager sharedManager] getUserInfo:userId inGroupId:groupId];
 }
 
 - (void)refreshGroupUserInfoCache:(RCUserInfo *)userInfo withUserId:(NSString *)userId withGroupId:(NSString *)groupId {
@@ -765,6 +793,51 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
 
 - (void)clearGroupUserInfoCache {
     [[RCUserInfoCacheManager sharedManager] clearAllGroupUserInfo];
+}
+
+- (void)updateMyUserProfile:(RCUserProfile *)profile
+               successBlock:(void (^)(void))successBlock
+                 errorBlock:(nullable void (^)(RCErrorCode errorCode,  NSArray<NSString *> * _Nullable errorKeys))errorBlock {
+    [[RCInfoManagement sharedInstance] updateMyUserProfile:profile successBlock:successBlock errorBlock:errorBlock];
+}
+
+- (void)setFriendInfo:(NSString *)userId
+               remark:(nullable NSString *)remark
+           extProfile:(nullable NSDictionary<NSString *, NSString*> *)extProfile
+         successBlock:(void (^)(void))successBlock
+           errorBlock:(void (^)(RCErrorCode errorCode, NSArray<NSString *> * _Nullable errorKeys))errorBlock {
+    [[RCInfoManagement sharedInstance] setFriendInfo:userId
+                                              remark:remark
+                                          extProfile:extProfile
+                                        successBlock:successBlock
+                                          errorBlock:errorBlock];
+}
+
+- (void)updateGroupInfo:(RCGroupInfo *)groupInfo
+           successBlock:(void (^)(void))successBlock
+             errorBlock:(void (^)(RCErrorCode errorCode, NSArray<NSString *> * _Nullable errorKeys))errorBlock {
+    [[RCInfoManagement sharedInstance] updateGroupInfo:groupInfo
+                                          successBlock:successBlock
+                                            errorBlock:errorBlock];
+}
+
+- (void)setGroupRemark:(NSString *)groupId remark:(NSString *)remark success:(void (^)(void))successBlock error:(void (^)(RCErrorCode))errorBlock {
+    [[RCInfoManagement sharedInstance] setGroupRemark:groupId remark:remark success:successBlock error:errorBlock];
+}
+
+- (void)setGroupMemberInfo:(NSString *)groupId
+                    userId:(NSString *)userId
+                  nickname:(nullable NSString *)nickname
+                     extra:(nullable NSString *)extra
+              successBlock:(void (^)(void))successBlock
+                errorBlock:(void (^)(RCErrorCode errorCode, NSArray<NSString *> * _Nullable errorKeys))errorBlock {
+    [[RCInfoManagement sharedInstance] setGroupMemberInfo:groupId
+                                                   userId:userId
+                                                 nickname:nickname
+                                                    extra:extra
+                                             successBlock:successBlock
+                                               errorBlock:errorBlock];
+
 }
 
 - (RCMessage *)sendMessage:(RCConversationType)conversationType
@@ -801,6 +874,8 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
         return nil;
     }
 
+    [self setMessageNeedReadReceipt:message];
+    
     RCMessage *rcMessage = [[RCCoreClient sharedCoreClient] sendMessage:message pushContent:pushContent pushData:pushData successBlock:^(RCMessage *successMessage) {
         [self postSendMessageSentNotification:successMessage.targetId
                              conversationType:successMessage.conversationType
@@ -862,6 +937,8 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
     if ([self beforeInterceptSendMessage:message]) {
         return nil;
     }
+    
+    [self setMessageNeedReadReceipt:message];
     
     RCMessage *rcMessage = [[RCCoreClient sharedCoreClient] sendMessage:message pushContent:pushContent pushData:pushData successBlock:^(RCMessage *successMessage) {
         [self postSendMessageSentNotification:successMessage.targetId
@@ -933,6 +1010,8 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
     if ([self beforeInterceptSendMessage:message]) {
         return nil;
     }
+    
+    [self setMessageNeedReadReceipt:message];
     
     RCMessage *rcMessage = [[RCCoreClient sharedCoreClient] sendDirectionalMessage:message toUserIdList:userIdList pushContent:pushContent pushData:pushData successBlock:^(RCMessage * _Nonnull successMessage) {
         [self postSendMessageSentNotification:successMessage.targetId
@@ -1138,6 +1217,8 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
         return nil;
     }
     
+    [self setMessageNeedReadReceipt:message];
+    
     RCMessage *rcMessage = [[RCCoreClient sharedCoreClient] sendMediaMessage:message pushContent:pushContent pushData:pushData progress:^(int progress, RCMessage *progressMessage) {
         NSDictionary *statusDic = @{
             @"targetId" : progressMessage.targetId,
@@ -1222,6 +1303,8 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
         return nil;
     }
 
+    [self setMessageNeedReadReceipt:message];
+    
     RCMessage *rcMessage = [[RCCoreClient sharedCoreClient] sendMediaMessage:message pushContent:pushContent pushData:pushData progress:^(int progress, RCMessage *progressMessage) {
         NSDictionary *statusDic = @{
             @"targetId" : progressMessage.targetId,
@@ -1287,6 +1370,9 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
                          cancel:(void (^)(long messageId))cancelBlock {
     RCConversationType conversationType = message.conversationType;
     NSString *targetId = [message.targetId copy];
+    
+    [self setMessageNeedReadReceipt:message];
+    
     RCMessage *rcMessage = [[RCCoreClient sharedCoreClient] sendMediaMessage:message pushContent:pushContent pushData:pushData uploadPrepare:uploadPrepareBlock progress:^(int progress, long messageId) {
         NSDictionary *statusDic = @{
             @"targetId" : targetId,
@@ -1337,6 +1423,143 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
     return rcMessage;
 }
 
+
+- (void)sendMediaMessage:(RCMessage *)message
+            pushContent:(NSString *)pushContent
+               pushData:(NSString *)pushData
+               attached:(void (^)(RCMessage * _Nullable message))attachedBlock
+               progress:(void (^)(int progress, RCMessage *progressMessage))progressBlock
+           successBlock:(void (^)(RCMessage *successMessage))successBlock
+             errorBlock:(void (^)(RCErrorCode errorCode, RCMessage *errorMessage))errorBlock
+                 cancel:(void (^)(RCMessage *cancelMessage))cancelBlock {
+    if (message.targetId == nil || message.content == nil) {
+        if (errorBlock) {
+            errorBlock(INVALID_PARAMETER_MESSAGE, message);
+        }
+        NSLog(@"Parameters error");
+        return;
+    }
+    message.content = [self beforeSendMessage:message.content];
+    if (!message.content) {
+        return;
+    }
+    [self attachCurrentUserInfo:message.content];
+    if ([self beforeInterceptSendMessage:message]) {
+        return;
+    }
+    [self setMessageNeedReadReceipt:message];
+
+    [[RCCoreClient sharedCoreClient] sendMediaMessage:message pushContent:pushContent pushData:pushData attached:^(RCMessage * _Nullable attachedMessage) {
+        if (attachedMessage) {
+            [[NSNotificationCenter defaultCenter] postNotificationName:RCKitSendingMessageNotification object:attachedMessage userInfo:nil];
+        }
+        if (attachedBlock) {
+            attachedBlock(attachedMessage);
+        }
+    } progress:^(int progress, RCMessage *progressMessage) {
+        NSDictionary *statusDic = @{
+            @"targetId" : progressMessage.targetId,
+            @"conversationType" : @(progressMessage.conversationType),
+            @"messageId" : @(progressMessage.messageId),
+            @"sentStatus" : @(SentStatus_SENDING),
+            @"progress" : @(progress)
+        };
+        [[NSNotificationCenter defaultCenter] postNotificationName:RCKitSendingMessageNotification object:nil userInfo:statusDic];
+        if (progressBlock) {
+            progressBlock(progress, progressMessage);
+        }
+    } successBlock:^(RCMessage *successMessage) {
+        [self postSendMessageSentNotification:successMessage.targetId
+                             conversationType:successMessage.conversationType
+                                    messageId:successMessage.messageId
+                                      content:successMessage.content];
+        [self sendMessageComplete:successMessage status:0];
+        if (successBlock) {
+            successBlock(successMessage);
+        }
+    } errorBlock:^(RCErrorCode errorCode, RCMessage *errorMessage) {
+        [self postSendMessageErrorNotification:errorMessage.targetId
+                              conversationType:errorMessage.conversationType
+                                     messageId:errorMessage.messageId
+                                         error:errorCode
+                                       content:errorMessage.content];
+        [self sendMessageComplete:errorMessage status:errorCode];
+        if (errorBlock) {
+            errorBlock(errorCode, errorMessage);
+        }
+    } cancel:^(RCMessage *cancelMessage) {
+        NSDictionary *statusDic = @{
+            @"targetId" : cancelMessage.targetId,
+            @"conversationType" : @(cancelMessage.conversationType),
+            @"messageId" : @(cancelMessage.messageId),
+            @"sentStatus" : @(SentStatus_CANCELED),
+            @"content" : cancelMessage.content
+        };
+        [[NSNotificationCenter defaultCenter] postNotificationName:RCKitSendingMessageNotification object:nil userInfo:statusDic];
+        if (cancelBlock) {
+            cancelBlock(cancelMessage);
+        }
+    }];
+}
+
+- (void)sendMediaMessage:(RCMessage *)message
+            pushContent:(NSString *)pushContent
+               pushData:(NSString *)pushData
+               attached:(void (^)(RCMessage * _Nullable message))attachedBlock
+          uploadPrepare:(void (^)(RCUploadMediaStatusListener *uploadListener))uploadPrepareBlock
+               progress:(void (^)(int progress, long messageId))progressBlock
+           successBlock:(void (^)(long messageId))successBlock
+             errorBlock:(void (^)(RCErrorCode errorCode, long messageId))errorBlock
+                 cancel:(void (^)(long messageId))cancelBlock {
+    RCConversationType conversationType = message.conversationType;
+    NSString *targetId = [message.targetId copy];
+    [self setMessageNeedReadReceipt:message];
+
+    [[RCCoreClient sharedCoreClient] sendMediaMessage:message pushContent:pushContent pushData:pushData attached:^(RCMessage * _Nullable attachedMessage) {
+        if (attachedMessage) {
+            [[NSNotificationCenter defaultCenter] postNotificationName:RCKitSendingMessageNotification object:attachedMessage userInfo:nil];
+        }
+        if (attachedBlock) {
+            attachedBlock(attachedMessage);
+        }
+    } uploadPrepare:uploadPrepareBlock progress:^(int progress, long messageId) {
+        NSDictionary *statusDic = @{
+            @"targetId" : targetId,
+            @"conversationType" : @(conversationType),
+            @"messageId" : @(messageId),
+            @"sentStatus" : @(SentStatus_SENDING),
+            @"progress" : @(progress)
+        };
+        [[NSNotificationCenter defaultCenter] postNotificationName:RCKitSendingMessageNotification object:nil userInfo:statusDic];
+        if (progressBlock) {
+            progressBlock(progress, messageId);
+        }
+    } success:^(long messageId) {
+        [self postSendMessageSentNotification:targetId conversationType:conversationType messageId:messageId content:message.content];
+        [self sendMessageComplete:message status:0 messageId:messageId];
+        if (successBlock) {
+            successBlock(messageId);
+        }
+    } error:^(RCErrorCode errorCode, long messageId) {
+        [self postSendMessageErrorNotification:targetId conversationType:conversationType messageId:messageId error:errorCode content:message.content];
+        [self sendMessageComplete:message status:errorCode messageId:messageId];
+        if (errorBlock) {
+            errorBlock(errorCode, messageId);
+        }
+    } cancel:^(long messageId) {
+        NSDictionary *statusDic = @{
+            @"targetId" : targetId,
+            @"conversationType" : @(conversationType),
+            @"messageId" : @(messageId),
+            @"sentStatus" : @(SentStatus_CANCELED),
+            @"content" : message.content
+        };
+        [[NSNotificationCenter defaultCenter] postNotificationName:RCKitSendingMessageNotification object:nil userInfo:statusDic];
+        if (cancelBlock) {
+            cancelBlock(messageId);
+        }
+    }];
+}
 
 - (BOOL)cancelSendMediaMessage:(long)messageId {
     BOOL isCanceled = [[RCCoreClient sharedCoreClient] cancelSendMediaMessage:messageId];
@@ -1428,6 +1651,44 @@ static NSString *const RCIMKitVersion = @"5.10.2.139_opensource";
         dispatch_async(dispatch_get_main_queue(), ^{
             [self.messageInterceptor interceptDidSendMessage:fullMessage];
         });
+    }
+}
+
+#pragma mark - 消息编辑
+
+- (void)onMessagesModified:(NSArray<RCMessage *> *)messages {
+    // 发送通知
+    [[NSNotificationCenter defaultCenter] postNotificationName:RCKitDispatchMessagesModifiedNotification
+                                                        object:messages
+                                                      userInfo:nil];
+}
+
+#pragma mark - RCUltraGroupMessageChangeDelegate
+
+- (void)onUltraGroupMessageExpansionUpdated:(NSArray<RCMessage *> *)messages {
+}
+
+- (void)onUltraGroupMessageModified:(NSArray<RCMessage *> *)messages {
+    // 超级群消息编辑已在 Lib 层转发到 onMessagesModified:，此处不再重复派发。
+}
+
+- (void)onUltraGroupMessageRecalled:(NSArray<RCMessage *> *)messages {
+    for (RCMessage *message in messages) {
+        if ([message isKindOfClass:[RCMessage class]]) {
+            [self p_postRecallMessageNotifications:message];
+        }
+    }
+}
+
+#pragma mark - 已读回执
+
+// 设置消息是否需要已读回执
+- (void)setMessageNeedReadReceipt:(RCMessage *)message {
+    BOOL isReadReceiptVersion5 = [[RCCoreClient sharedCoreClient] getAppSettings].readReceiptVersion == RCMessageReadReceiptVersion5;
+    if (isReadReceiptVersion5 &&
+        (message.conversationType == ConversationType_PRIVATE
+         || message.conversationType == ConversationType_GROUP)) {
+        message.needReceipt = YES;
     }
 }
 

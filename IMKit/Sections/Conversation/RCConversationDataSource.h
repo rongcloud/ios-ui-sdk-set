@@ -14,7 +14,7 @@
 @end
 
 
-@class RCConversationViewController,RCMessageModel,RCMessage,RCConversationViewLayout,RCConversation;
+@class RCConversationViewController,RCMessageModel,RCMessage,RCConversationViewLayout,RCConversation,RCMessageResult;
 
 @interface RCConversationDataSource : NSObject
 
@@ -37,10 +37,22 @@
 
 @property (nonatomic, strong) NSMutableArray *cachedReloadMessages;
 
+@property (nonatomic, assign, readonly) BOOL isMentionedEnabled;
+
+// 用于合并本地和远程回调的相关属性
+@property (nonatomic, strong) NSArray<RCMessageResult *> *pendingRemoteResults;
+@property (nonatomic, strong) NSArray<RCMessage *> *pendingLocalMessages;
+@property (nonatomic, copy) void (^pendingCompleteBlock)(NSArray<RCMessage *> *);
+@property (nonatomic, assign) BOOL isWaitingForRemoteResults;
+@property (nonatomic, strong) dispatch_source_t combineTimer;
+
+
 //进入聊天页面初次加载的消息
 - (void)getInitialMessage:(RCConversation *)conversation;
 
 - (void)loadLatestHistoryMessage;
+
+- (void)refreshQuoteReferences;
 
 //聊天页面滚动到顶部再拉历史消息调
 - (void)loadMoreHistoryMessageIfNeed;
@@ -52,8 +64,11 @@
 - (void)appendAndDisplayMessage:(RCMessage *)rcMessage;
 //撤回消息
 - (void)didRecallMessage:(RCMessage *)recalledMsg;
+//刷新引用被撤回线程父消息的回复卡片
 //刷新被撤回消息的 UI
 - (void)didReloadRecalledMessage:(long)recalledMsgId;
+//使用撤回通知携带的消息直接刷新 UI，优先按 messageUId 替换展示模型。
+- (void)didReloadRecalledMessageWithMessage:(RCMessage *)recalledMsg;
 
 //聊天页面滚动着加载更多历史消息
 - (void)scrollToLoadMoreHistoryMessage;
@@ -81,4 +96,11 @@
 - (void)didReceiveMessageNotification:(RCMessage *)rcMessage leftDic:(NSDictionary *)leftDic;
 
 - (BOOL)isAtTheBottomOfTableView;
+
+#if DEBUG
+- (void)rc_logThreadScroll:(NSString *)event;
+#define RCThreadScrollLog(source, ...) [(source) rc_logThreadScroll:[NSString stringWithFormat:__VA_ARGS__]]
+#else
+#define RCThreadScrollLog(source, ...) ((void)0)
+#endif
 @end

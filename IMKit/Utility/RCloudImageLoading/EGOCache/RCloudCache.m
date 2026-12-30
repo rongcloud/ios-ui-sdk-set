@@ -209,6 +209,21 @@ static RCloudCache *__instance;
     
 }
 
+- (void)setData:(NSData *)data forKey:(NSString *)key completion:(void (^)(void))completion {
+    if (!data || !key || [key isEqualToString:@"RCloudCache.plist"]) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), completion);
+        return;
+    }
+    [diskOperationQueue addOperationWithBlock:^{
+        [self writeData:data toPath:cachePathForKey(key)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->cacheDictionary[key] = [NSDate dateWithTimeIntervalSinceNow:self.defaultTimeoutInterval];
+            [self saveAfterDelay];
+            if (completion) completion();
+        });
+    }];
+}
+
 - (void)saveAfterDelay { // Prevents multiple-rapid saves from happening, which will slow down your app
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(saveCacheDictionary) object:nil];
     [self performSelector:@selector(saveCacheDictionary) withObject:nil afterDelay:0.3];

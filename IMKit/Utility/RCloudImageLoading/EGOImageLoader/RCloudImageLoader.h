@@ -49,6 +49,12 @@
 
 + (RCloudImageLoader *)sharedImageLoader;
 
+// sourceData 是网络加载时捕获的源数据；本地文件通过 sourcePath 读取。
+- (void)loadDisplayImage:(nullable UIImage *)image
+         sourceData:(nullable NSData *)sourceData
+         sourcePath:(nullable NSString *)sourcePath
+         completion:(void (^)(UIImage *_Nullable image))completion;
+
 - (BOOL)isLoadingImageURL:(NSURL *)aURL;
 
 #if __EGOIL_USE_NOTIF

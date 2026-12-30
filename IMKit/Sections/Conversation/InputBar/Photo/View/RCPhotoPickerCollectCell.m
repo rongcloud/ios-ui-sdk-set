@@ -15,8 +15,6 @@
 #import "RCPhotoPickImageView.h"
 #import "RCAlertView.h"
 #import "RCBaseButton.h"
-#define WIDTH (([UIScreen mainScreen].bounds.size.width - 20) / 4)
-#define SIZE CGSizeMake(WIDTH, WIDTH)
 
 @interface RCPhotoPickerCollectCell ()
 @property (nonatomic, strong) RCAssetModel *assetModel;
@@ -70,9 +68,10 @@
     self.representedAssetIdentifier = modelIdentifier;
     
     // 获取缩略图
+    CGFloat scale = self.traitCollection.displayScale;
     [[RCAssetHelper shareAssetHelper]
         getThumbnailWithAsset:model.asset
-                         size:CGSizeMake((WIDTH * SCREEN_SCALE), (WIDTH * SCREEN_SCALE))
+                         size:CGSizeMake(self.bounds.size.width * scale, self.bounds.size.height * scale)
                        result:^(UIImage *thumbnailImage) {
         dispatch_main_async_safe(^{
             self.thumbnailImage = thumbnailImage;
@@ -181,7 +180,7 @@
 
     [_selectbutton setTranslatesAutoresizingMaskIntoConstraints:NO];
 
-    [self.contentView addConstraints:[NSLayoutConstraint constraintsWithVisualFormat:@"V:[_selectbutton(44)]-2-|"
+    [self.contentView addConstraints:[NSLayoutConstraint constraintsWithVisualFormat:@"V:|-2-[_selectbutton(44)]"
                                                                  options:kNilOptions
                                                                  metrics:nil
                                                                    views:NSDictionaryOfVariableBindings(_selectbutton)]];  
@@ -204,6 +203,7 @@
 - (RCPhotoPickImageView *)photoImageView{
     if (!_photoImageView) {
         _photoImageView = [[RCPhotoPickImageView alloc] initWithFrame:self.bounds];
+        _photoImageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _photoImageView.contentMode = UIViewContentModeScaleAspectFill;
         UITapGestureRecognizer *tap =
                     [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(didTapPhotoImageView)];
@@ -222,13 +222,13 @@
         [_selectbutton addTarget:self
                           action:@selector(onSelectButtonClick:)
                 forControlEvents:UIControlEventTouchUpInside];
-        [_selectbutton setImage:RCResourceImage(@"photopicker_state_normal") forState:UIControlStateNormal];
-        [_selectbutton setImage:RCResourceImage(@"photopicker_state_selected")
+        [_selectbutton setImage:RCDynamicImage(@"media_file_state_uncheck_img", @"photopicker_state_normal") forState:UIControlStateNormal];
+        [_selectbutton setImage:RCDynamicImage(@"media_file_state_check_img",@"photopicker_state_selected")
                        forState:UIControlStateSelected];
         if ([RCKitUtility isRTL]) {
-            _selectbutton.contentEdgeInsets = UIEdgeInsetsMake(28, 0 , 0, 28);
+            _selectbutton.contentEdgeInsets = UIEdgeInsetsMake(0, 0 , 28, 28);
         } else {
-            _selectbutton.contentEdgeInsets = UIEdgeInsetsMake(28, 28 , 0, 0);
+            _selectbutton.contentEdgeInsets = UIEdgeInsetsMake(0, 28 , 28, 0);
         }
     }
     return _selectbutton;

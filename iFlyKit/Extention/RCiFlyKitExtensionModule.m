@@ -22,8 +22,6 @@
 @interface RCiFlyKitExtensionModule () <RCiFlyInputViewDelegate>
 @property (nonatomic, strong) RCiFlyInputView *iflyInputView;
 @property (nonatomic, strong) RCChatSessionInputBarControl *chatBarControl;
-@property (nonatomic, assign) RCConversationType conversationType;
-@property (nonatomic, copy) NSString *targetId;
 @property (nonatomic, assign) KBottomBarStatus currentStatus;
 @property (nonatomic, copy) NSString *iflyAppKey;
 @end
@@ -86,11 +84,6 @@
         //所有服务启动前，需要确保执行createUtility
         [IFlySpeechUtility createUtility:initString];
     });
-    if (conversationType != ConversationType_Encrypted) {
-        self.conversationType = conversationType;
-        self.targetId = targetId;
-    }
-
     NSMutableArray *itemList = [[NSMutableArray alloc] init];
 
     RCExtensionPluginItemInfo *item = [[RCExtensionPluginItemInfo alloc] init];
@@ -155,21 +148,11 @@
 
 //发送按钮的点击回调
 - (void)sendText {
-    NSString *text = self.chatBarControl.inputTextView.text;
-    if ([text isEqualToString:@""] || text.length < 1) {
-        self.chatBarControl.inputTextView.text = @"";
-        return;
-    }
-    RCTextMessage *txtMsg = [RCTextMessage messageWithContent:text];
-    [[RCIM sharedRCIM] sendMessage:self.conversationType
-                          targetId:self.targetId
-                           content:txtMsg
-                       pushContent:nil
-                          pushData:nil
-                           success:nil
-                             error:nil];
-    //发送完成清空输入框内容
-    self.chatBarControl.inputTextView.text = @"";
+    UITextView *inputTextView = self.chatBarControl.inputTextView;
+    // 与原输入框的发送键共用校验、@、引用和清空流程，由当前会话准备线程归属。
+    [inputTextView.delegate textView:inputTextView
+           shouldChangeTextInRange:NSMakeRange(inputTextView.text.length, 0)
+                   replacementText:@"\n"];
 }
 
 //正常解析到文本的回调

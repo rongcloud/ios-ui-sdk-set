@@ -6,7 +6,10 @@
 //  Copyright (c) 2015年 RongCloud. All AVrights reserved.
 //
 
+#import "RCImageV2Display.h"
 #import "RCConversationViewController.h"
+#import "RCConversationContainerViewController+Internal.h"
+#import "RCConversationListViewController.h"
 #import "RCCSPullLeaveMessageCell.h"
 #import "RCConversationCollectionViewHeader.h"
 #import "RCFilePreviewViewController.h"
@@ -25,6 +28,7 @@
 #import "RCSystemSoundPlayer.h"
 #import "RCUserInfoCacheManager.h"
 #import "RCVoicePlayer.h"
+#import "Voice/RCVoicePlayer+Internal.h"
 #import "RongIMKitExtensionManager.h"
 #import <AVFoundation/AVFoundation.h>
 #import <SafariServices/SafariServices.h>
@@ -42,13 +46,15 @@
 #import "RCCombineMessageCell.h"
 #import "RCReeditMessageManager.h"
 #import "RCResendManager.h"
+#import "RCReferenceInputBarView.h"
 #import "RCReferencingView.h"
 #import "RCReferenceMessageCell.h"
 #import "RCConversationDataSource.h"
 #import "RCConversationVCUtil.h"
+#import "RCConversationVCUtil+internal.h"
+#import "RCConversationVCUtil+Scroll.h"
 #import "RCConversationCSUtil.h"
 #import "RCKitConfig.h"
-#import "RCTextPreviewView.h"
 #import <RongPublicService/RongPublicService.h>
 #import <RongDiscussion/RongDiscussion.h>
 #import <RongCustomerService/RongCustomerService.h>
@@ -61,18 +67,96 @@
 #import "RCVoiceMessageTranslatingCell.h"
 #import "RCLocationViewController+imkit.h"
 #import "RCLocationMessage+imkit.h"
+#import "RCReferencedContentView.h"
+#import "RCMessageCellReferenceContentView.h"
+#import "RCMessageCellReferenceContentViewRegistry.h"
 #import "RCSemanticContext.h"
 #import "RCIMThreadLock.h"
+#import "RCStreamMessageCell.h"
+#import "RCStreamUtilities.h"
+#import "RCThreadMessageManager.h"
+#import "RCThreadMessageDetailViewController.h"
+
+#import "RCConversationViewController+STT.h"
+
+#import "RCEditInputBarControl.h"
+#import "RCUserListViewController.h"
+#import "RCConversationViewController+Edit.h"
+#import "RCConversationDataSource+Edit.h"
+#import "RCMessageModel+Edit.h"
+#import "RCTextPreviewView+Edit.h"
+#import "RCMessageModel+RRS.h"
+#import "RCBatchSubmitManager.h"
+#import "RCConversationViewController+RRS.h"
+
+#import "RCMessageReadDetailViewController.h"
+
+#import "RCMenuItem.h"
+#import "RCMenuController.h"
+#import "RCMessageReactionManager.h"
+#import "RCMessageReactionDetailView.h"
+#import "RCMessageReactionDetailViewModel.h"
+#import "RCMessageReactionPanelView.h"
+#import "RCMessageModel+MessageReaction.h"
+#import "RCMessageReactionEventProcessor.h"
+#import "RCMessageReactionView.h"
+#import <RongIMLibCore/RCMessageReactionEventData.h>
+#import "RCMessageCellTool.h"
+
+#import "RCConversationTitleView.h"
+#import "RCUserOnlineStatusManager.h"
+#import "RCUserOnlineStatusUtil.h"
+#import "RCGroupMentionViewController.h"
+#import "RCIM.h"
 #define UNREAD_MESSAGE_MAX_COUNT 99
 #define COLLECTION_VIEW_REFRESH_CONTROL_HEIGHT 30
 
 extern NSString *const RCKitDispatchDownloadMediaNotification;
 
+NSString *const RCConversationViewScrollNotification = @"RCConversationViewScrollNotification";
+NSString *const RCKitReferencedMessageUId = @"referenceMessageUId";
+NSUInteger const RCStreamMessageTextLimit = 10000;
+
+static NSInteger const RCKitDefaultMessageInputLimit = 5000;
+static NSInteger const RCKitConfiguredMessageInputLimit = 1500;
+static NSUInteger const RCConversationMessageReactionPreviewUserLimit = 10;
+
+static NSInteger RCKitMessageInputLimit(void) {
+    return [[RCCoreClient sharedCoreClient] getAppSettings].message_size_limit > 0 ? RCKitConfiguredMessageInputLimit
+                                                                                   : RCKitDefaultMessageInputLimit;
+}
+
+static BOOL RCKitIsTextWithinMessageInputLimit(NSString *text) {
+    return (text ?: @"").length <= RCKitMessageInputLimit();
+}
+
+@interface RCConversationDataSource (ThreadLocationLayout)
+- (BOOL)isAtLoadedThreadBottom;
+- (BOOL)isAtTheBottomOfTableViewForLayout;
+@end
+
+@interface RCConversationLayoutScrollPosition : NSObject
+@property (nonatomic, assign) BOOL followsBottom;
+@property (nonatomic, strong) RCMessageModel *anchorMessage;
+@property (nonatomic, assign) CGFloat visibleOffset;
+@end
+
+@implementation RCConversationLayoutScrollPosition
+@end
+
+@interface RCEditInputBarControl (RCConversationLayout)
+- (void)containerViewSizeChanged;
+@end
+
+@interface RCTextPreviewView (RCConversationLayout)
++ (instancetype)previewForDelegate:(id<RCTextPreviewViewDelegate>)delegate inView:(UIView *)view;
+@end
+
 @interface RCConversationViewController () <
     UICollectionViewDelegate, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, RCMessageCellDelegate,
     RCChatSessionInputBarControlDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate,
     UINavigationControllerDelegate, RCPublicServiceMessageCellDelegate, RCTypingStatusDelegate,
-RCChatSessionInputBarControlDataSource, RCMessagesMultiSelectedProtocol, RCReferencingViewDelegate, RCTextPreviewViewDelegate, RCMessagesLoadProtocol> {
+RCChatSessionInputBarControlDataSource, RCMessagesMultiSelectedProtocol, RCReferencingViewDelegate, RCTextPreviewViewDelegate, RCMessagesLoadProtocol, RCReadReceiptV5Delegate, RCSelectingUserDataSource, RCMessageReactionPanelViewDelegate, RCMessageReactionDetailViewDelegate, RCMessageReactionDelegate> {
     int _defaultLocalHistoryMessageCount;
     int _defaultMessageCount;
     int _defaultRemoteHistoryMessageCount;
@@ -81,31 +165,68 @@ RCChatSessionInputBarControlDataSource, RCMessagesMultiSelectedProtocol, RCRefer
 @property (nonatomic, strong) RCConversationDataSource *dataSource;
 @property (nonatomic, strong) RCConversationVCUtil *util;
 @property (nonatomic, strong) RCConversationCSUtil *csUtil;
+@property (nonatomic, copy) NSString *threadParentId;
+@property (nonatomic, copy) NSString *threadLocatedMessageUId;
+@property (nonatomic, assign) BOOL threadShowInConversation;
+@property (nonatomic, assign) BOOL isThreadMessageDetail;
+@property (atomic, assign) BOOL threadWaitingForRetry;
+@property (nonatomic, strong) RCMessage *threadParentMessage;
+@property (nonatomic, assign) int32_t threadParentStatus;
+@property (nonatomic, assign) NSInteger threadReplyCount;
+@property (nonatomic, assign) BOOL needsThreadParentLayoutRefresh;
+@property (nonatomic, assign) BOOL suppressUnreadClearOnce;
+@property (nonatomic, assign) BOOL threadMessageLocationCompleted;
+@property (nonatomic, assign) BOOL threadShouldFollowNewIncomingMessages;
+@property (nonatomic, weak) RCConversationViewController *threadSourceConversation;
+@property (nonatomic, weak) RCThreadMessageDetailViewController *openedThreadDetail;
 
 #pragma mark flag
 @property (nonatomic, assign) BOOL isConversationAppear;
 @property (nonatomic, assign) BOOL isTakeNewPhoto;//发送的图片是否是刚拍摄的，是拍摄的则决定是否写入相册
 @property (nonatomic, assign) BOOL isContinuousPlaying;     //是否正在连续播放语音消息
+@property (nonatomic, assign) NSUInteger voicePlaybackGeneration;
 @property (nonatomic, assign) BOOL isTouchScrolled; /// 表示是否是触摸滚动
 @property (nonatomic, assign) BOOL sendMsgAndNeedScrollToBottom;
+@property (nonatomic, assign) BOOL threadShouldScrollToBottomAfterSend;
+@property (nonatomic, assign) BOOL needsInputBarSafeAreaLayout;
+@property (nonatomic, assign) CGSize lastConversationLayoutSize;
+@property (nonatomic, assign) BOOL applyingConversationSizeLayout;
+@property (nonatomic, strong) RCConversationLayoutScrollPosition *transitionScrollPosition;
 
 #pragma mark data
 @property (nonatomic, strong) NSMutableArray *typingMessageArray;
 @property (nonatomic, strong) NSArray<RCExtensionMessageCellInfo *> *extensionMessageCellInfoList;
 @property (nonatomic, strong) NSMutableDictionary *cellMsgDict;
 @property (nonatomic, strong) RCMessageModel *currentSelectedModel;
+@property (nonatomic, strong) NSMutableSet *downloadingThumbnailKeys;
 @property (nonatomic, strong) NSMutableArray *needReadResponseArray;
-
+// 正在编辑中的配置
+@property (nonatomic, strong) RCEditInputBarConfig *editingInputBarConfig;
+// 输入框底部最后的状态，主要用来在界面恢复显示时，处理底部键盘的弹出
+@property (nonatomic, assign) KBottomBarStatus latestInputBottomBarStatus;
 
 #pragma mark view
 @property (nonatomic, strong) UITapGestureRecognizer *resetBottomTapGesture;
 @property (nonatomic, strong) RCConversationCollectionViewHeader *collectionViewHeader;
+@property (nonatomic, strong) RCConversationTitleView *conversationTitleView;
+@property (nonatomic, strong) RCReferenceInputBarView *activeReferenceInputBarView;
 
 #pragma mark 通用
 @property (nonatomic, copy) NSString *navigationTitle;
-@property (nonatomic, strong) NSArray<UIBarButtonItem *> *leftBarButtonItems;
+@property (nonatomic, strong) NSArray<UIBarButtonItem *> *leftItemsBeforeMultiSelect;
+@property (nonatomic, assign) BOOL hasMultiSelectNavigationItems;
+@property (nonatomic, strong) NSArray<UIBarButtonItem *> *splitConversationBackItems;
+@property (nonatomic, assign) BOOL splitConversationHidesBackButton;
+@property (nonatomic, assign) BOOL previousConversationHidesBackButton;
 @property (nonatomic, strong) NSArray<UIBarButtonItem *> *rightBarButtonItems;
 @property (nonatomic, strong) RCIMThreadLock *threadLock;
+@property (nonatomic, strong) RCBatchSubmitManager *readReceiptBatchManager; // 已读回执批量提交管理器
+@property (nonatomic, strong) RCMessageReactionPanelView *messageReactionPanelView;
+@property (nonatomic, strong) RCMessageReactionDetailView *messageReactionDetailView;
+@property (nonatomic, strong) RCMessageReactionDetailViewModel *messageReactionDetailViewModel;
+@property (nonatomic, strong) RCMessageModel *messageReactionDetailModel;
+@property (nonatomic, strong) RCMessageReactionEventProcessor *messageReactionEventProcessor;
+@property (nonatomic, weak) UINavigationController *observedPopNavigationController;
 @end
 
 static NSString *const rcUnknownMessageCellIndentifier = @"rcUnknownMessageCellIndentifier";
@@ -163,8 +284,13 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     self.csUtil = [[RCConversationCSUtil alloc] init:self];
     self.enableUnreadMentionedIcon = YES;
     self.defaultMessageCount = 10;
+    self.threadShowInConversation = YES;
+    self.threadParentStatus = 0;
     // 5.6.3 修改为默认删除服务端消息
     self.needDeleteRemoteMessage = YES;
+    
+    // 初始化已读回执批量提交管理器
+    [self setupReadReceiptBatchManager];
 }
 
 - (void)viewDidLoad {
@@ -193,8 +319,8 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self updateDraftBeforeViewAppear];
     [self setNavigationItem];
     
-
     [self registerSectionHeaderView];
+    [[RCCoreClient sharedCoreClient] addMessageReactionDelegate:self];
     if (!RCKitConfigCenter.message.enableDestructMessage) {
         [self.chatSessionInputBarControl.pluginBoardView removeItemWithTag:PLUGIN_BOARD_ITEM_DESTRUCT_TAG];
     }
@@ -210,31 +336,146 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     if (self.disableSystemEmoji) {
         [self disableSystemDefaultEmoji];
     }
+    
+    // 更新导航栏标题的在线状态
+    [self updateNavigationTitleOnlineStatus];
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
+    UIEdgeInsets insets = [self conversationSafeAreaInsets];
     self.messageSelectionToolbar.frame =
-        CGRectMake(0, self.view.bounds.size.height - RC_ChatSessionInputBar_Height - [self getSafeAreaExtraBottomHeight],
-                   self.view.bounds.size.width, RC_ChatSessionInputBar_Height);
+        CGRectMake(insets.left,
+                   self.view.bounds.size.height - RC_ChatSessionInputBar_Height - insets.bottom,
+                   MAX(0, self.view.bounds.size.width - insets.left - insets.right),
+                   RC_ChatSessionInputBar_Height);
+}
+
+- (void)viewSafeAreaInsetsDidChange {
+    if (@available(iOS 11.0, *)) {
+        [super viewSafeAreaInsetsDidChange];
+    }
+    self.needsInputBarSafeAreaLayout = YES;
+    [self.view setNeedsLayout];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self updateSplitConversationBackButton];
+    [self updateConversationSafeAreaLayout];
+    [self updateUnreadMessageIndicatorFrames];
+    RCTextPreviewView *textPreview = [RCTextPreviewView previewForDelegate:self inView:self.view.window];
+    [textPreview setNeedsLayout];
+    [textPreview layoutIfNeeded];
+    if (self.messageReactionPanelView.superview) {
+        self.messageReactionPanelView.topLimitInset =
+            [self messageReactionTopLimitInsetInView:self.messageReactionPanelView.superview];
+    }
+}
+
+- (void)updateSplitConversationBackButton {
+    RCConversationContainerViewController *container = [RCConversationContainerViewController containerForViewController:self];
+    if (self.observedPopNavigationController) {
+        [self updatePopGestureObservationForContainer:container];
+    }
+    BOOL hideBack = container.isExpanded && container.currentConversationViewController == self &&
+        self.navigationController.viewControllers.firstObject == self;
+    if (!hideBack && !self.splitConversationHidesBackButton) {
+        return;
+    }
+    NSArray<UIBarButtonItem *> *items = [self conversationLeftItems];
+    NSIndexSet *backIndexes = [self conversationBackButtonIndexesInItems:items];
+    if (hideBack) {
+        if (!self.splitConversationHidesBackButton) {
+            self.previousConversationHidesBackButton = self.navigationItem.hidesBackButton;
+            self.splitConversationHidesBackButton = YES;
+        }
+        self.navigationItem.hidesBackButton = YES;
+        if (!backIndexes.count) {
+            return;
+        }
+        self.splitConversationBackItems = [items objectsAtIndexes:backIndexes];
+        NSMutableArray *remaining = [items mutableCopy];
+        [remaining removeObjectsAtIndexes:backIndexes];
+        items = remaining;
+    } else {
+        self.splitConversationHidesBackButton = NO;
+        self.navigationItem.hidesBackButton = self.previousConversationHidesBackButton;
+        NSArray *hiddenItems = self.splitConversationBackItems;
+        self.splitConversationBackItems = nil;
+        if (backIndexes.count || !hiddenItems.count) {
+            return;
+        }
+        items = [hiddenItems arrayByAddingObjectsFromArray:items ?: @[]];
+    }
+    if (self.hasMultiSelectNavigationItems) {
+        self.leftItemsBeforeMultiSelect = items;
+    } else {
+        self.navigationItem.leftBarButtonItems = items;
+    }
+}
+
+- (NSArray<UIBarButtonItem *> *)conversationLeftItems {
+    return self.hasMultiSelectNavigationItems ? self.leftItemsBeforeMultiSelect : self.navigationItem.leftBarButtonItems;
+}
+
+- (NSIndexSet *)conversationBackButtonIndexesInItems:(NSArray<UIBarButtonItem *> *)items {
+    return [items indexesOfObjectsPassingTest:^BOOL(UIBarButtonItem *item, NSUInteger index, BOOL *stop) {
+        if (item.target == self && (item.action == @selector(leftBarButtonItemPressed:) ||
+                                   item.action == @selector(customerServiceLeftCurrentViewController))) {
+            return YES;
+        }
+        if (![item.customView isKindOfClass:UIControl.class]) {
+            return NO;
+        }
+        NSArray *actions = [(UIControl *)item.customView actionsForTarget:self forControlEvent:UIControlEventTouchUpInside];
+        return [actions containsObject:NSStringFromSelector(@selector(leftBarButtonItemPressed:))] ||
+            [actions containsObject:NSStringFromSelector(@selector(customerServiceLeftCurrentViewController))];
+    }];
+}
+
+- (void)refreshConversationBackItems {
+    NSArray *backItems = [self getLeftBackButton];
+    RCConversationContainerViewController *container = [RCConversationContainerViewController containerForViewController:self];
+    if (container.currentConversationViewController != self || self.navigationController.viewControllers.firstObject != self) {
+        self.navigationItem.leftBarButtonItems = backItems;
+        return;
+    }
+    NSMutableArray *items = [[self conversationLeftItems] mutableCopy];
+    [items removeObjectsAtIndexes:[self conversationBackButtonIndexesInItems:items]];
+    if (self.splitConversationHidesBackButton) {
+        self.splitConversationBackItems = backItems;
+        self.navigationItem.leftBarButtonItems = items;
+    } else {
+        self.navigationItem.leftBarButtonItems = [backItems arrayByAddingObjectsFromArray:items ?: @[]];
+    }
 }
 
 - (void)viewWillTransitionToSize:(CGSize)size
        withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
 
+    // 系统改变消息区尺寸后，原来的贴底状态和阅读锚点可能已无法恢复。
+    self.transitionScrollPosition = [self captureConversationScrollPosition];
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
 
     [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {
     }
         completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
-            [self layoutSubview:size];
+            [self layoutSubview:self.view.bounds.size];
+            self.transitionScrollPosition = nil;
         }];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self applyThreadConversationChromeIfNeeded];
+    [self refreshThreadParentLayoutsIfNeeded];
+    [self edit_viewWillAppear:animated];
+    [self.dataSource refreshQuoteReferences];
+    
     //系统会话，没有输入框,无法根据输入框回调滚动，查看消息没有滚动到最底部
-    if (!self.chatSessionInputBarControl && [self.dataSource isAtTheBottomOfTableView] && self.locatedMessageSentTime == 0) {
+    if (!self.chatSessionInputBarControl && [self.dataSource isAtTheBottomOfTableView] &&
+        self.locatedMessageSentTime == 0 && ![self rc_isThreadMessageLocationProtected]) {
         [self.conversationMessageCollectionView performBatchUpdates:^{
             [self.conversationMessageCollectionView reloadData];
         } completion:^(BOOL finished) {
@@ -243,10 +484,14 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
     
     self.navigationController.interactivePopGestureRecognizer.delaysTouchesBegan = NO;
+    [self updatePopGestureObservationForContainer:[RCConversationContainerViewController containerForViewController:self]];
 
     [self.conversationMessageCollectionView addGestureRecognizer:self.resetBottomTapGesture];
     
-    [self.chatSessionInputBarControl containerViewWillAppear];
+    // 如果正在编辑模式，不调用正常输入框的生命周期，避免状态冲突
+    if (![self edit_isMessageEditing]) {
+        [self.chatSessionInputBarControl containerViewWillAppear];
+    }
     
     [[RCSystemSoundPlayer defaultPlayer] setIgnoreConversationType:self.conversationType targetId:self.targetId];
     
@@ -260,33 +505,94 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
 }
 
+- (void)applyThreadConversationChromeIfNeeded {
+    if (![RCThreadMessageManager isThreadMessageEnabled] || !self.isThreadMessageDetail) {
+        return;
+    }
+    UIColor *backgroundColor = RCDynamicColor(@"thread_detail_background_color", @"0xF3F6F9", @"0x191A1F");
+    self.view.backgroundColor = backgroundColor;
+    self.conversationMessageCollectionView.backgroundColor = backgroundColor;
+    if (@available(iOS 13.0, *)) {
+        UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
+        [appearance configureWithOpaqueBackground];
+        appearance.backgroundColor = backgroundColor;
+        appearance.shadowColor = UIColor.clearColor;
+        self.navigationItem.standardAppearance = appearance;
+        self.navigationItem.scrollEdgeAppearance = appearance;
+        self.navigationItem.compactAppearance = appearance;
+    }
+    UIButton *backButton = (UIButton *)self.navigationItem.leftBarButtonItems.firstObject.customView;
+    if ([backButton isKindOfClass:[UIButton class]]) {
+        backButton.imageEdgeInsets = UIEdgeInsetsMake(0, -8, 0, 8);
+    }
+    if (self.chatSessionInputBarControl.inputContainerView.threadInputBarStyle != YES) {
+        self.chatSessionInputBarControl.inputContainerView.threadInputBarStyle = YES;
+        [self.chatSessionInputBarControl.inputContainerView
+            setInputBarStyle:RC_CHAT_INPUT_BAR_STYLE_SWITCH_CONTAINER_EXTENTION];
+    }
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     DebugLog(@"%s======%@", __func__, self);
     self.isConversationAppear = YES;
+    [self refreshThreadParentLayoutsIfNeeded];
+    [self edit_viewDidAppear:animated];
+    
     [self sendGroupReadReceiptResponseForCache];
-    [self.chatSessionInputBarControl containerViewDidAppear];
-    [self updateDraftAfterViewAppear];
-    self.navigationTitle = self.navigationItem.title;
+   
+    // 如果正在编辑模式，不调用正常输入框的生命周期，避免状态冲突
+    if (![self edit_isMessageEditing]) {
+        [self.chatSessionInputBarControl containerViewDidAppear];
+    }
+    if (!self.openedThreadDetail) {
+        [self updateDraftAfterViewAppear];
+    }
+    
+    self.navigationTitle = [self currentNavigationTitle];
+    
     [[RCCoreClient sharedCoreClient] setRCTypingStatusDelegate:self];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    [self.util syncReadStatus];
+    if (self.isMovingFromParentViewController || self.isBeingDismissed || self.navigationController.isBeingDismissed) {
+        [[RCTextPreviewView previewForDelegate:self inView:self.view.window] removeFromSuperview];
+    }
+    [self dismissMessageReactionPanelsIfNeeded];
+    BOOL shouldClearUnread = !self.isThreadMessageDetail && !self.suppressUnreadClearOnce && !self.openedThreadDetail;
+    if (shouldClearUnread) {
+        [self.util syncReadStatus];
+    }
+    self.observedPopNavigationController = nil;
     
     [self.conversationMessageCollectionView removeGestureRecognizer:self.resetBottomTapGesture];
     [[RCSystemSoundPlayer defaultPlayer] resetIgnoreConversation];
     [self stopPlayingVoiceMessage];
     self.isConversationAppear = NO;
-    [[RCCoreClient sharedCoreClient] clearMessagesUnreadStatus:self.conversationType targetId:self.targetId completion:nil];
-    [self.util saveDraftIfNeed];
+    self.suppressUnreadClearOnce = NO;
+    if (shouldClearUnread) {
+        [self clearConversationUnreadStatus];
+    }
 
     [self.chatSessionInputBarControl cancelVoiceRecord];
     [[RCCoreClient sharedCoreClient] setRCTypingStatusDelegate:nil];
-    self.navigationItem.title = self.navigationTitle;
-    [self.chatSessionInputBarControl containerViewWillDisappear];
+    
+    // 恢复标题
+    [self setNavigationTitle:self.navigationTitle];
+    
+    // 如果正在编辑模式，不调用正常输入框的生命周期，避免状态冲突
+    if (![self edit_isMessageEditing]) {
+        // 非编辑模式，才需处理普通输入框的草稿
+        [self.util saveDraftIfNeed];
+        
+        [self.chatSessionInputBarControl containerViewWillDisappear];
+    }
     [[RongIMKitExtensionManager sharedManager] extensionViewWillDisappear:self.conversationType targetId:self.targetId];
+    
+    // 保存编辑状态（被动离开场景）
+    [self edit_saveCurrentEditStateIfNeeded];
+    [self edit_viewWillDisappear:animated];
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -294,6 +600,23 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     if (!self.navigationController || ![self.navigationController.viewControllers containsObject:self]) {
         [self.dataSource cancelAppendMessageQueue];
     }
+    RCConversationViewController *sourceConversation = self.threadSourceConversation;
+    if (sourceConversation) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [sourceConversation handleReturnFromThreadDetail:self];
+        });
+    }
+}
+
+- (BOOL)isConversationAppear {
+    return _isConversationAppear && !self.openedThreadDetail;
+}
+
+- (void)didReceiveMemoryWarning {
+    [super didReceiveMemoryWarning];
+    
+    // 保存编辑状态（内存警告场景）
+    [self edit_saveCurrentEditStateIfNeeded];
 }
 
 - (void)didMoveToParentViewController:(UIViewController *)parent{
@@ -305,6 +628,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [[RCCoreClient sharedCoreClient] removeMessageReactionDelegate:self];
     [self quitConversationViewAndClear];
     [[RCReeditMessageManager defaultManager] resetAndInvalidateTimer];
     [self.csUtil stopCSTimer];
@@ -319,6 +643,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     //常见消息
     [self registerClass:[RCTextMessageCell class] forMessageClass:[RCTextMessage class]];
     [self registerClass:[RCImageMessageCell class] forMessageClass:[RCImageMessage class]];
+    [self registerClass:[RCImageMessageCell class] forMessageClass:RCImageV2Message.class];
     [self registerClass:[RCGIFMessageCell class] forMessageClass:[RCGIFMessage class]];
     [self registerClass:[RCCombineMessageCell class] forMessageClass:[RCCombineMessage class]];
     [self registerClass:[RCVoiceMessageCell class] forMessageClass:[RCVoiceMessage class]];
@@ -331,6 +656,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self registerClass:[RCTipMessageCell class] forMessageClass:[RCDiscussionNotificationMessage class]];
     [self registerClass:[RCTipMessageCell class] forMessageClass:[RCGroupNotificationMessage class]];
     [self registerClass:[RCTipMessageCell class] forMessageClass:[RCRecallNotificationMessage class]];
+    [self registerClass:[RCStreamMessageCell class] forMessageClass:[RCStreamMessage class]];
 
     [self registerClass:[RCCSPullLeaveMessageCell class] forMessageClass:[RCCSPullLeaveMessage class]];
 
@@ -368,6 +694,40 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self.cellMsgDict setObject:cellClass forKey:[messageClass getObjectName]];
 }
 
+- (void)registerMessageCellReferenceContentViewClass:(Class)viewClass forMessageClass:(Class)messageClass {
+    [RCMessageCellReferenceContentViewRegistry registerContentViewClass:viewClass forMessageClass:messageClass];
+}
+
+- (BOOL)shouldShowReferenceMenuItemForMessageModel:(RCMessageModel *)messageModel {
+    NSString *objectName = messageModel.objectName;
+    if (objectName.length <= 0) {
+        objectName = [[messageModel.content class] getObjectName];
+    }
+    if (objectName.length <= 0) {
+        return NO;
+    }
+    NSArray<NSString *> *defaultReferenceableTypes = @[
+        [RCTextMessage getObjectName], [RCImageMessage getObjectName], [RCImageV2Message getObjectName],
+        [RCFileMessage getObjectName], [RCRichContentMessage getObjectName], [RCReferenceMessage getObjectName]
+    ];
+    return [defaultReferenceableTypes containsObject:objectName];
+}
+
+- (nullable RCReferenceInputBarView *)referenceInputBarViewForMessageModel:(RCMessageModel *)messageModel {
+    return nil;
+}
+
+- (void)cancelReference {
+    if (self.activeReferenceInputBarView) {
+        [self dismissReferencingView:self.referencingView];
+    }
+}
+
+- (void)messageCellReferenceContentView:(RCMessageCellReferenceContentView *)referenceContentView
+                       didPerformAction:(NSString *)action
+                                  extra:(nullable NSDictionary *)extra {
+}
+
 - (void)customRegisterClass:(Class)cellClass withKey:(NSString *)key {
     if (!cellClass || !key) {
         return;
@@ -387,7 +747,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self createChatSessionInputBarControl];
     [self createConversationMessageCollectionView];
     
-    self.view.backgroundColor = RCDYCOLOR(0xf5f6f9, 0x1c1c1c);
+    self.view.backgroundColor = RCDynamicColor(@"auxiliary_background_1_color", @"0xf5f6f9", @"0x1c1c1c");
     [self.view addSubview:self.conversationMessageCollectionView];
 }
 
@@ -407,33 +767,31 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         self.chatSessionInputBarControl.delegate = self;
         self.chatSessionInputBarControl.dataSource = self;
         [self.view addSubview:self.chatSessionInputBarControl];
+        
+        // 初始化编辑控件
+        [self edit_createEditBarControl];
     }
 }
 
 
+
 - (void)createConversationMessageCollectionView {
     if (!self.conversationMessageCollectionView) {
-
         CGRect _conversationViewFrame = self.view.bounds;
-
-        CGFloat _conversationViewFrameY = CGRectGetMaxY([UIApplication sharedApplication].statusBarFrame) +
-                                          CGRectGetMaxY(self.navigationController.navigationBar.bounds);
-
-        if (RC_IOS_SYSTEM_VERSION_LESS_THAN(@"7.0")) {
-
-            _conversationViewFrame.origin.y = 0;
-        } else {
-            _conversationViewFrame.origin.y = _conversationViewFrameY;
+        CGFloat _conversationViewFrameY = [self conversationMessageCollectionViewTopOffset];
+        CGFloat _conversationViewFrameBottom = self.chatSessionInputBarControl
+                                                   ? CGRectGetMinY(self.chatSessionInputBarControl.frame)
+                                                   : CGRectGetHeight(self.view.bounds);
+        if (!isfinite(_conversationViewFrameBottom)) {
+            _conversationViewFrameBottom = CGRectGetHeight(self.view.bounds);
         }
-
-        _conversationViewFrame.size.height =
-            self.view.bounds.size.height - self.chatSessionInputBarControl.frame.size.height - _conversationViewFrameY;
+        _conversationViewFrame.origin.y = _conversationViewFrameY;
+        _conversationViewFrame.size.height = MAX(_conversationViewFrameBottom - _conversationViewFrameY, 0);
         self.dataSource.customFlowLayout.sectionInset = UIEdgeInsetsMake(20, 0, 0, 0);
         self.conversationMessageCollectionView =
             [[RCBaseCollectionView alloc] initWithFrame:_conversationViewFrame collectionViewLayout:self.dataSource.customFlowLayout];
-        [self.conversationMessageCollectionView
-            setBackgroundColor:[RCKitUtility generateDynamicColor:HEXCOLOR(0xf5f6f9)
-                                                        darkColor:HEXCOLOR(0x111111)]];
+        UIColor *color = RCDynamicColor(@"auxiliary_background_1_color", @"0xf5f6f9", @"0x111111");
+        [self.conversationMessageCollectionView setBackgroundColor:color];
         self.conversationMessageCollectionView.showsHorizontalScrollIndicator = NO;
         self.conversationMessageCollectionView.alwaysBounceVertical = YES;
 
@@ -442,38 +800,239 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
 }
 
-//更新 ipad UI 布局
+- (CGFloat)conversationMessageCollectionViewTopOffset {
+    if (RC_IOS_SYSTEM_VERSION_LESS_THAN(@"7.0")) {
+        return 0;
+    }
+
+    CGFloat topOffset = 0;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED > __IPHONE_10_3
+    if (@available(iOS 11.0, *)) {
+        UIWindow *window = self.view.window;
+        topOffset = self.view.safeAreaInsets.top;
+        UINavigationBar *navigationBar = self.navigationController.navigationBar;
+        BOOL showsNavigationBar = navigationBar && !self.navigationController.navigationBarHidden && !navigationBar.hidden;
+        if (showsNavigationBar && (!window || navigationBar.window == window)) {
+            CGRect barFrame = window ? [navigationBar convertRect:navigationBar.bounds toView:self.view] : navigationBar.frame;
+            CGFloat navigationBarBottom = CGRectGetMaxY(barFrame);
+            if (isfinite(navigationBarBottom)) {
+                topOffset = MAX(topOffset, navigationBarBottom);
+            }
+        }
+        if (!window) {
+            CGFloat estimatedTop = [RCKitUtility getWindowSafeAreaInsets].top;
+            if (showsNavigationBar) {
+                estimatedTop += CGRectGetHeight(navigationBar.bounds);
+            }
+            if (isfinite(estimatedTop)) {
+                topOffset = MAX(topOffset, estimatedTop);
+            }
+        }
+    } else
+#endif
+    {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        CGRect statusBarFrame = [UIApplication sharedApplication].statusBarFrame;
+#pragma clang diagnostic pop
+        if (!CGRectIsNull(statusBarFrame) && !CGRectIsInfinite(statusBarFrame)) {
+            topOffset = CGRectGetMaxY(statusBarFrame) + CGRectGetHeight(self.navigationController.navigationBar.bounds);
+        }
+    }
+
+    if (!isfinite(topOffset)) {
+        return 0;
+    }
+    return MIN(MAX(topOffset, 0), CGRectGetHeight(self.view.bounds));
+}
+
+// 更新会话容器布局
 - (void)layoutSubview:(CGSize)size {
-    if (![RCKitUtility currentDeviceIsIPad]) {
+    self.needsInputBarSafeAreaLayout = YES;
+    [self updateConversationSafeAreaLayout];
+}
+
+- (UIEdgeInsets)conversationSafeAreaInsets {
+    if (@available(iOS 11.0, *)) {
+        return self.view.safeAreaInsets;
+    }
+    return UIEdgeInsetsZero;
+}
+
+- (void)updateConversationSafeAreaLayout {
+    // 输入栏 frame 回调会调整消息区；整轮更新期间需防止重入及回调中的自动贴底。
+    if (self.applyingConversationSizeLayout) {
         return;
     }
-    CGRect frame = CGRectMake(0, 0, size.width, size.height);
-    frame.size.height = frame.size.height - self.chatSessionInputBarControl.frame.size.height;
-    self.conversationMessageCollectionView.frame = frame;
-    for (RCMessageModel *model in self.conversationDataRepository) {
-        model.cellSize = CGSizeZero;
+    CGSize size = self.view.bounds.size;
+    BOOL sizeChanged = !CGSizeEqualToSize(size, self.lastConversationLayoutSize);
+    UIEdgeInsets insets = [self conversationSafeAreaInsets];
+    CGFloat effectiveMessageWidth = MAX(0, size.width - insets.left - insets.right);
+    CGFloat widthMagnitude = MAX(1.0, MAX(fabs(effectiveMessageWidth),
+                                           CGRectGetWidth(self.conversationMessageCollectionView.bounds)));
+    CGFloat widthTolerance = 8.0 * CGFLOAT_EPSILON * widthMagnitude;
+    BOOL messageWidthChanged =
+        fabs(CGRectGetWidth(self.conversationMessageCollectionView.bounds) - effectiveMessageWidth) > widthTolerance;
+    self.lastConversationLayoutSize = size;
+    // 转场期间复用变化前的快照，直到输入栏和消息区的最终尺寸都已应用。
+    RCConversationLayoutScrollPosition *scrollPosition = self.transitionScrollPosition;
+    if (!scrollPosition && (sizeChanged || messageWidthChanged)) {
+        scrollPosition = [self captureConversationScrollPosition];
     }
-    [self.conversationMessageCollectionView reloadData];
-    self.collectionViewHeader.frame = CGRectMake(0, -40, size.width, 40);
 
-    CGRect controlFrame = self.chatSessionInputBarControl.frame;
-    controlFrame.size.width = self.view.frame.size.width;
-    controlFrame.origin.y =
-        self.conversationMessageCollectionView.frame.size.height - self.chatSessionInputBarControl.frame.size.height;
-    self.chatSessionInputBarControl.frame = controlFrame;
-    [self.chatSessionInputBarControl containerViewSizeChangedNoAnnimation];
+    self.applyingConversationSizeLayout = YES;
+    // 避免消息重排和位置恢复继承转场动画，在转场结束后再次移动消息。
+    [UIView performWithoutAnimation:^{
+        [self updateConversationContentLayoutForSizeChange:sizeChanged];
+        if (scrollPosition) {
+            [self restoreConversationScrollPosition:scrollPosition];
+        }
+    }];
+    self.applyingConversationSizeLayout = NO;
+}
+
+- (RCConversationLayoutScrollPosition *)captureConversationScrollPosition {
+    // 宽度变化会重排消息，必须在布局失效前记录贴底状态和锚点在视口中的偏移。
+    UICollectionView *collection = self.conversationMessageCollectionView;
+    CGFloat maximumOffset = MAX(-collection.contentInset.top,
+        collection.contentSize.height - collection.bounds.size.height + collection.contentInset.bottom);
+    BOOL followsBottom = collection.contentOffset.y >= maximumOffset - 1.0;
+    NSIndexPath *anchorPath = [[collection indexPathsForVisibleItems] sortedArrayUsingSelector:@selector(compare:)].firstObject;
+    RCMessageModel *anchor = anchorPath && anchorPath.item < self.conversationDataRepository.count ?
+        self.conversationDataRepository[anchorPath.item] : nil;
+    UICollectionViewLayoutAttributes *anchorAttributes = anchorPath ?
+        [collection.collectionViewLayout layoutAttributesForItemAtIndexPath:anchorPath] : nil;
+    CGFloat anchorOffset = anchorAttributes.frame.origin.y - collection.contentOffset.y;
+    RCConversationLayoutScrollPosition *position = [RCConversationLayoutScrollPosition new];
+    position.followsBottom = followsBottom;
+    position.anchorMessage = anchorAttributes ? anchor : nil;
+    position.visibleOffset = anchorOffset;
+    return position;
+}
+
+- (void)updateConversationContentLayoutForSizeChange:(BOOL)sizeChanged {
+    UIEdgeInsets insets = [self conversationSafeAreaInsets];
+    CGFloat left = CGRectGetMinX(self.view.bounds) + insets.left;
+    CGFloat width = MAX(0, CGRectGetWidth(self.view.bounds) - insets.left - insets.right);
+    // frame、bounds 和 center 转换会产生舍入误差，坐标接近零时也需考虑布局数值的量级。
+    // 按量级缩放的少量浮点容差只忽略运算误差，保留真实的亚像素变化。
+    CGFloat layoutMagnitude = MAX(1.0, MAX(fabs(left), fabs(width)));
+    CGFloat layoutTolerance = 8.0 * CGFLOAT_EPSILON * layoutMagnitude;
+    [self updateConversationMessageLayoutWithLeft:left width:width tolerance:layoutTolerance];
+
+    // 底部安全区或容器高度变化时，横向 frame 不变也需要重算输入栏和面板的纵向位置。
+    BOOL needsLayout = self.needsInputBarSafeAreaLayout || sizeChanged;
+    self.needsInputBarSafeAreaLayout = NO;
+    [self updateConversationInputBarLayoutWithLeft:left width:width tolerance:layoutTolerance needsLayout:needsLayout];
+
+    CGRect headerFrame = self.collectionViewHeader.frame;
+    headerFrame.size.width = width;
+    self.collectionViewHeader.frame = headerFrame;
+}
+
+- (void)updateConversationMessageLayoutWithLeft:(CGFloat)left
+                                         width:(CGFloat)width
+                                     tolerance:(CGFloat)tolerance {
+    CGRect messageFrame = self.conversationMessageCollectionView.frame;
+    BOOL widthChanged = fabs(messageFrame.size.width - width) > tolerance;
+    BOOL frameChanged = fabs(messageFrame.origin.x - left) > tolerance || widthChanged;
+    if (frameChanged) {
+        messageFrame.origin.x = left;
+        messageFrame.size.width = width;
+        self.conversationMessageCollectionView.frame = messageFrame;
+        if (widthChanged) {
+            // 消息和翻译内容的换行依赖可用宽度，不能沿用旧布局的尺寸缓存。
+            for (RCMessageModel *model in self.conversationDataRepository) {
+                model.cellSize = CGSizeZero;
+                model.translationSize = CGSizeZero;
+                model.translatingSize = CGSizeZero;
+                model.finalSize = CGSizeZero;
+            }
+            [self.conversationMessageCollectionView.collectionViewLayout invalidateLayout];
+            // invalidateLayout 只更新 cell 外框；内部布局在 setDataModel: 中计算，需要重新配置。
+            [self.conversationMessageCollectionView reloadData];
+        }
+    }
+}
+
+- (void)updateConversationInputBarLayoutWithLeft:(CGFloat)left
+                                          width:(CGFloat)width
+                                      tolerance:(CGFloat)tolerance
+                                    needsLayout:(BOOL)needsLayout {
+    CGRect inputFrame = self.chatSessionInputBarControl.frame;
+    BOOL inputFrameChanged = fabs(inputFrame.origin.x - left) > tolerance || fabs(inputFrame.size.width - width) > tolerance;
+    if (self.chatSessionInputBarControl && (inputFrameChanged || needsLayout)) {
+        inputFrame.origin.x = left;
+        inputFrame.size.width = width;
+        self.chatSessionInputBarControl.frame = inputFrame;
+        [self.chatSessionInputBarControl containerViewSizeChangedNoAnnimation];
+    }
+
+    CGRect editFrame = self.editInputBarControl.frame;
+    BOOL editFrameChanged = fabs(editFrame.origin.x - left) > tolerance || fabs(editFrame.size.width - width) > tolerance;
+    if (self.editInputBarControl && (editFrameChanged || needsLayout)) {
+        editFrame.origin.x = left;
+        editFrame.size.width = width;
+        self.editInputBarControl.frame = editFrame;
+        [self.editInputBarControl containerViewSizeChanged];
+    }
+}
+
+- (void)restoreConversationScrollPosition:(RCConversationLayoutScrollPosition *)position {
+    UICollectionView *collection = self.conversationMessageCollectionView;
+    // 先完成消息重排，才能用新布局恢复原来的阅读位置。
+    [collection layoutIfNeeded];
+    CGFloat targetOffset = collection.contentOffset.y;
+    if (position.followsBottom) {
+        targetOffset = collection.contentSize.height - collection.bounds.size.height + collection.contentInset.bottom;
+    } else if (position.anchorMessage) {
+        // 消息可能在重布局期间插入或删除，按对象重新定位，避免沿用过期的 indexPath。
+        NSUInteger index = [self.conversationDataRepository indexOfObjectIdenticalTo:position.anchorMessage];
+        if (index != NSNotFound && index < [collection numberOfItemsInSection:0]) {
+            UICollectionViewLayoutAttributes *attributes = [collection.collectionViewLayout
+                layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:index inSection:0]];
+            if (attributes) {
+                targetOffset = attributes.frame.origin.y - position.visibleOffset;
+            }
+        }
+    }
+    // 内容变短或锚点消失时，原偏移可能越界，需限制在新布局的可滚动范围内。
+    CGFloat minimumOffset = -collection.contentInset.top;
+    CGFloat newMaximumOffset = MAX(minimumOffset,
+        collection.contentSize.height - collection.bounds.size.height + collection.contentInset.bottom);
+    RCThreadScrollLog(self.dataSource, @"layout.restore follow=%d target=%.2f", position.followsBottom, targetOffset);
+    collection.contentOffset = CGPointMake(collection.contentOffset.x,
+        MIN(newMaximumOffset, MAX(minimumOffset, targetOffset)));
 }
 
 - (void)setNavigationItem{
+#if defined(__IPHONE_27_2)
+    if (@available(iOS 27.2, *)) {
+        // 自动对齐在部分导航形态下会靠左，会话标题需保持居中。
+        self.navigationItem.titleAlignment = UINavigationItemTitleAlignmentCenter;
+    }
+#endif
     if (ConversationType_APPSERVICE == self.conversationType ||
         ConversationType_PUBLICSERVICE == self.conversationType){
-        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:RCResourceImage(@"rc_setting")
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:RCDynamicImage(@"conversation_setting_img",@"rc_setting")
                                                                                   style:UIBarButtonItemStylePlain
                                                                                  target:self
                                                                                  action:@selector(rightBarButtonItemClicked:)];
     }
     
     self.navigationItem.leftBarButtonItems = [self getLeftBackButton];
+    
+    // 对于单聊会话，使用自定义标题视图以显示在线状态
+    if ([self isDisplayOnlineStatus]) {
+        self.conversationTitleView = [[RCConversationTitleView alloc] init];
+        self.navigationItem.titleView = self.conversationTitleView;
+        
+        // 如果之前已经设置了标题（通过 self.title 或 navigationItem.title），将其迁移到自定义标题视图
+        NSString *existingTitle = self.title ?: self.navigationItem.title;
+        if (existingTitle.length > 0) {
+            [self updateNavigationTitle:existingTitle];
+        }
+    }
 }
 
 - (void)updateUnreadMsgCountLabel {
@@ -498,17 +1057,65 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self updateUnreadMsgCountLabelFrame];
 }
 
-- (void)updateUnreadMsgCountLabelFrame {
-    if (!self.unreadRightBottomIcon.hidden) {
-        CGRect rect = self.unreadRightBottomIcon.frame;
-        if (self.referencingView) {
-            rect.origin.y =
-                self.chatSessionInputBarControl.frame.origin.y - 12 - 35 - self.referencingView.frame.size.height;
-        } else {
-            rect.origin.y = self.chatSessionInputBarControl.frame.origin.y - 12 - 35;
-        }
-        [self.unreadRightBottomIcon setFrame:rect];
+- (CGRect)unreadMessageIndicatorLayoutFrame {
+    CGRect messageFrame = [self.conversationMessageCollectionView.superview
+        convertRect:self.conversationMessageCollectionView.frame toView:self.view];
+    CGRect layoutFrame = self.view.bounds;
+    if (@available(iOS 11.0, *)) {
+        layoutFrame = self.view.safeAreaLayoutGuide.layoutFrame;
     }
+    return CGRectIntersection(messageFrame, layoutFrame);
+}
+
+- (void)updateUnreadMessageIndicatorFrames {
+    CGRect layoutFrame = [self unreadMessageIndicatorLayoutFrame];
+    if (CGRectIsNull(layoutFrame) || CGRectIsEmpty(layoutFrame)) {
+        return;
+    }
+    BOOL isRTL = [RCKitUtility isRTL];
+    CGFloat top = CGRectGetMinY(layoutFrame) + 14;
+    if (_unReadButton.superview == self.view) {
+        CGRect frame = _unReadButton.frame;
+        frame.origin.x = isRTL ? CGRectGetMinX(layoutFrame) : CGRectGetMaxX(layoutFrame) - CGRectGetWidth(frame);
+        frame.origin.y = top;
+        _unReadButton.frame = frame;
+        if (!_unReadButton.hidden) {
+            top = CGRectGetMaxY(frame) + 15;
+        }
+    }
+    if (_unReadMentionedButton.superview == self.view) {
+        CGRect frame = _unReadMentionedButton.frame;
+        frame.origin.x = isRTL ? CGRectGetMinX(layoutFrame) : CGRectGetMaxX(layoutFrame) - CGRectGetWidth(frame);
+        frame.origin.y = top;
+        _unReadMentionedButton.frame = frame;
+    }
+    [self updateUnreadMsgCountLabelFrame];
+}
+
+- (void)updateUnreadMsgCountLabelFrame {
+    if (!_unreadRightBottomIcon || _unreadRightBottomIcon.hidden) {
+        return;
+    }
+    CGRect layoutFrame = [self unreadMessageIndicatorLayoutFrame];
+    if (CGRectIsNull(layoutFrame) || CGRectIsEmpty(layoutFrame)) {
+        return;
+    }
+    CGFloat bottom = CGRectGetMaxY(layoutFrame);
+    if ([self edit_isMessageEditing]) {
+        bottom = MIN(bottom, CGRectGetMinY(self.editInputBarControl.frame));
+    } else {
+        if (self.chatSessionInputBarControl && !self.chatSessionInputBarControl.hidden) {
+            bottom = MIN(bottom, CGRectGetMinY(self.chatSessionInputBarControl.frame));
+        }
+        if (self.activeReferenceInputBarView) {
+            bottom = MIN(bottom, CGRectGetMinY(self.activeReferenceInputBarView.frame));
+        }
+    }
+    CGRect frame = _unreadRightBottomIcon.frame;
+    frame.origin.x = [RCKitUtility isRTL] ? CGRectGetMinX(layoutFrame) + 5.5
+                                        : CGRectGetMaxX(layoutFrame) - 5.5 - CGRectGetWidth(frame);
+    frame.origin.y = bottom - 12 - CGRectGetHeight(frame);
+    _unreadRightBottomIcon.frame = frame;
 }
 
 - (void)setupUnReadMessageView {
@@ -516,7 +1123,6 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         [self.unReadButton removeFromSuperview];
     }
     [self.view addSubview:self.unReadButton];
-    [self.unReadButton bringSubviewToFront:self.conversationMessageCollectionView];
     [self.util adaptUnreadButtonSize:self.unReadMessageLabel];
 }
 
@@ -528,6 +1134,10 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (void)loadRemainMessageAndScrollToBottom:(BOOL)animated {
+    if (self.threadWaitingForRetry || [self rc_isThreadMessageLocationProtected]) {
+        RCThreadScrollLog(self.dataSource, @"loadRemain.skip retry=%d", self.threadWaitingForRetry);
+        return;
+    }
     self.locatedMessageSentTime = 0;
     self.conversationDataRepository = [[NSMutableArray alloc] init];
     [self.dataSource loadLatestHistoryMessage];
@@ -539,13 +1149,21 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 // 需要判断是否需要定位消息，如果不定位消息可以直接设置
 - (void)updateDraftBeforeViewAppear {
     if (self.locatedMessageSentTime == 0) {
-        [[RCChannelClient sharedChannelManager] getConversation:self.conversationType targetId:self.targetId channelId:self.channelId completion:^(RCConversation * _Nullable conversation) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self.dataSource getInitialMessage:conversation];
-                [self.util sendReadReceipt];
-                NSString *draft = conversation.draft;
-                self.chatSessionInputBarControl.draft = draft;
-            });
+        [self setupDraft:^(BOOL editValid) {
+            if (!self.isConversationAppear) {
+                return;
+            }
+            if (editValid) {
+                BOOL isFirstResponder = [self.editInputBarControl.editInputContainer.inputTextView isFirstResponder];
+                if (!isFirstResponder) {
+                    [self.editInputBarControl restoreFocus];
+                }
+            } else {
+                BOOL isFirstResponder = [self.chatSessionInputBarControl.inputContainerView.inputTextView isFirstResponder];
+                if (!isFirstResponder) {
+                    [self.chatSessionInputBarControl.inputContainerView becomeFirstResponder];
+                }
+            }
         }];
     }
 }
@@ -554,20 +1172,106 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 // 需要判断是否需要定位消息，如果定位消息需要在 containerViewDidAppear 之后设置
 - (void)updateDraftAfterViewAppear {
     if (self.locatedMessageSentTime) {
-        [[RCChannelClient sharedChannelManager] getConversation:self.conversationType targetId:self.targetId channelId:self.channelId completion:^(RCConversation * _Nullable conversation) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self.dataSource getInitialMessage:conversation];
-                [self.util sendReadReceiptWithTime:conversation.sentTime];
-                NSString *draft = conversation.draft;
-                self.chatSessionInputBarControl.draft = draft;
-            });
-        }];
+        [self setupDraft:nil];
     }
+}
+
+- (void)setupDraft:(void (^ _Nullable)(BOOL editValid))completion {
+    if (self.isThreadMessageDetail) {
+        if (!self.threadWaitingForRetry) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self.dataSource getInitialMessage:nil];
+                if (completion) {
+                    completion(NO);
+                }
+            });
+        }
+        return;
+    }
+    [[RCChannelClient sharedChannelManager] getConversation:self.conversationType targetId:self.targetId channelId:self.channelId completion:^(RCConversation * _Nullable conversation) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.dataSource getInitialMessage:conversation];
+            [self.util sendReadReceiptWithTime:conversation.sentTime];
+            RCEditedMessageDraft *editedMessageDraft = conversation.editedMessageDraft;
+            BOOL editValid = editedMessageDraft && editedMessageDraft.content.length > 0;
+            if (editValid) {
+                [self edit_showEditingMessage:editedMessageDraft];
+            } else {
+                self.chatSessionInputBarControl.draft = conversation.draft;
+                if (self.chatSessionInputBarControl && conversation.draft.length > 0) {
+                    NSDictionary *userInfo = @{
+                        @"conversationType": @(self.conversationType),
+                        @"targetId": self.targetId ?: @"",
+                        @"channelId": self.channelId ?: @"",
+                        @"draft": @"",
+                    };
+                    [[RCChannelClient sharedChannelManager] clearTextMessageDraft:self.conversationType
+                                                                       targetId:self.targetId
+                                                                      channelId:self.channelId
+                                                                     completion:^(BOOL result) {
+                        if (result) {
+                            [[NSNotificationCenter defaultCenter] postNotificationName:RCKitDispatchConversationDraftUpdateNotification
+                                                                                object:nil userInfo:userInfo];
+                        }
+                    }];
+                }
+            }
+            if (completion) {
+                completion(editValid);
+            }
+        });
+    }];
+}
+
+- (void)setupReadReceiptBatchManager {
+    self.readReceiptBatchManager = [[RCBatchSubmitManager alloc] init];
+    __weak typeof(self) weakSelf = self;
+    [self.readReceiptBatchManager setupSubmitCallback:^(NSArray *items, RCBatchSubmitResultCallback resultCallback) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) {
+            if (resultCallback) {
+                resultCallback(ERRORCODE_UNKNOWN, YES);
+            }
+            return;
+        }
+        
+        // items 中包含的是 messageUId 字符串
+        NSArray *messageUIds = items;
+        if (messageUIds.count == 0) {
+            if (resultCallback) {
+                resultCallback(INVALID_PARAMETER_MESSAGEUID, NO);
+            }
+            return;
+        }
+        
+        RCConversationIdentifier *identifier = [RCConversationIdentifier new];
+        identifier.type = strongSelf.conversationType;
+        identifier.targetId = strongSelf.targetId;
+        identifier.channelId = strongSelf.channelId;
+        
+        [[RCCoreClient sharedCoreClient] sendReadReceiptResponseV5:identifier
+                                                       messageUIds:messageUIds
+                                                        completion:^(RCErrorCode code) {
+            
+            if (resultCallback) {
+                BOOL refillData = NO;
+                if (code != RC_SUCCESS
+                    && code != RC_SERVICE_RRSV5_UNAVAILABLE
+                    && code != RC_SERVICE_RRSV5_READ_RECEIPT_NOT_SUPPORT
+                    && code != MESSAGE_READ_RECEIPT_NOT_SUPPORT) {
+                    refillData = YES;
+                }
+                resultCallback(code, refillData);
+            }
+        }];
+    }];
 }
 
 #pragma mark - Notification selector
 
 - (void)registerNotification {
+
+    [self stt_registerNotification];
 
     //注册接收消息
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -630,13 +1334,38 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(receiveContinuousPlayNotification:)
-                                                 name:@"RCContinuousPlayNotification"
+                                                 name:kRCContinuousPlayNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(voiceMessageListened:)
+                                                 name:kNotificationVoiceMessageListened
                                                object:nil];
     
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(currentViewFrameChange:)
                                                  name:UIApplicationWillChangeStatusBarFrameNotification
                                                object:nil];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onMessagesModifiedNotification:)
+                                                 name:RCKitDispatchMessagesModifiedNotification
+                                               object:nil];
+     
+    // 注册在线状态变化通知
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onUserOnlineStatusChanged:)
+                                                 name:RCKitUserOnlineStatusChangedNotification
+                                               object:nil];
+    
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(rc_onThreadMessageCountDidUpdate:)
+                                                 name:RCKitThreadMessageCountDidUpdateNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(rc_onThreadMessageDidDelete:)
+                                                 name:RCKitThreadMessageDidDeleteNotification
+                                               object:nil];
+    [self rrs_observeReadReceiptV5];
 }
 
 - (void)didReceiveMessageNotification:(NSNotification *)notification {
@@ -648,15 +1377,10 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 - (void)didSendingMessageNotification:(NSNotification *)notification {
     RCMessage *rcMessage = notification.object;
     NSDictionary *statusDic = notification.userInfo;
-    self.sendMsgAndNeedScrollToBottom = YES;
     if (rcMessage) {
-        // 插入消息
-        if (rcMessage.conversationType == self.conversationType && [rcMessage.targetId isEqual:self.targetId]) {
-            [self updateForMessageSendOut:rcMessage];
-            if (rcMessage.sentStatus == SentStatus_SENDING) {
-                [self updateForMessageSendProgress:0 messageId:rcMessage.messageId];
-            }
-        }
+        dispatch_main_async_safe(^{
+            [self appendSendingMessage:rcMessage];
+        });
     } else if (statusDic) {
         // 更新消息状态
         NSNumber *conversationType = statusDic[@"conversationType"];
@@ -683,6 +1407,36 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
 }
 
+- (void)appendSendingMessage:(RCMessage *)message {
+    if (message.conversationType != self.conversationType || ![message.targetId isEqual:self.targetId]) {
+        return;
+    }
+    if ([RCThreadMessageManager isThreadMessageEnabled] && !self.isThreadMessageDetail &&
+        message.threadInfo.parentId.length > 0 && message.threadInfo.hideInConversation) {
+        return;
+    }
+    if (self.isThreadMessageDetail && ![message.threadInfo.parentId isEqualToString:self.threadParentId]) {
+        return;
+    }
+    BOOL isReplySentFromOpenedThread = !self.isThreadMessageDetail && self.openedThreadDetail &&
+        message.messageDirection == MessageDirection_SEND && message.threadInfo.parentId.length > 0 &&
+        [message.threadInfo.parentId isEqualToString:self.openedThreadDetail.threadParentId] &&
+        [(message.channelId ?: @"") isEqualToString:(self.openedThreadDetail.channelId ?: @"")];
+    if (!isReplySentFromOpenedThread) {
+        self.sendMsgAndNeedScrollToBottom = YES;
+    }
+    if (self.isThreadMessageDetail && message.messageDirection == MessageDirection_SEND &&
+        [(message.channelId ?: @"") isEqualToString:(self.channelId ?: @"")]) {
+        self.threadShouldScrollToBottomAfterSend = YES;
+        self.threadShouldFollowNewIncomingMessages = YES;
+    }
+    RCThreadScrollLog(self.dataSource, @"send.notification");
+    [self updateForMessageSendOut:message];
+    if (message.sentStatus == SentStatus_SENDING) {
+        [self updateForMessageSendProgress:0 messageId:message.messageId];
+    }
+}
+
 - (void)receiveMessageHasReadNotification:(NSNotification *)notification {
     NSNumber *ctype = [notification.userInfo objectForKey:@"cType"];
     NSNumber *time = [notification.userInfo objectForKey:@"messageTime"];
@@ -690,7 +1444,8 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
     if (ctype.intValue == (int)self.conversationType && [targetId isEqualToString:self.targetId]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            for (RCMessageModel *model in self.conversationDataRepository) {
+            NSArray *conversationDataRepository = self.conversationDataRepository.copy;
+            for (RCMessageModel *model in conversationDataRepository) {
                 if (model.messageDirection == MessageDirection_SEND && model.sentTime <= time.longLongValue &&
                     model.sentStatus == SentStatus_SENT) {
                     model.sentStatus = SentStatus_READ;
@@ -712,12 +1467,18 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 - (void)handleAppResumeNotification {
     self.isConversationAppear = YES;
     [self.conversationMessageCollectionView reloadData];
+    BOOL shouldUpdateReadStatus = !self.isThreadMessageDetail && !self.openedThreadDetail;
     if ([[RCCoreClient sharedCoreClient] getConnectionStatus] == ConnectionStatus_Connected) {
-        [self.util syncReadStatus];
-        [self.util sendReadReceipt];
+        if (shouldUpdateReadStatus) {
+            [self.util syncReadStatus];
+            [self.util sendReadReceipt];
+        }
         [self sendGroupReadReceiptResponseForCache];
     }
-    [[RCCoreClient sharedCoreClient] clearMessagesUnreadStatus:self.conversationType targetId:self.targetId completion:nil];
+    BOOL isTopViewController = self.navigationController.topViewController == self;
+    if (shouldUpdateReadStatus && isTopViewController) {
+        [self clearConversationUnreadStatus];
+    }
 }
 
 - (void)sendGroupReadReceiptResponseForCache{
@@ -731,21 +1492,46 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
 - (void)handleWillResignActiveNotification {
     self.isConversationAppear = NO;
+    [self stopPlayingVoiceMessage];
     [self.chatSessionInputBarControl endVoiceRecord];
-    //直接从会话页面杀死 app，保存或者清除草稿
-    [self.util saveDraftIfNeed];
+    
+    // 保存编辑状态（应用进入后台场景）
+    [self edit_saveCurrentEditStateIfNeeded];
+    
+    if (![self edit_isMessageEditing]) {
+        // 非编辑模式，才需处理普通输入框的草稿
+        //直接从会话页面杀死 app，保存或者清除草稿
+        [self.util saveDraftIfNeed];
+    }
 }
 
 - (void)didReceiveRecallMessageNotification:(NSNotification *)notification {
     __weak typeof(self) __blockSelf = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_main_async_safe(^{
         __strong typeof(__blockSelf) strongSelf = __blockSelf;
         RCMessage *recalledMsg = notification.object;
-        long recalledMsgId = recalledMsg.messageId;
-        if ([RCVoicePlayer defaultPlayer].isPlaying &&
-            [RCVoicePlayer defaultPlayer].messageId == recalledMsgId) {
-            [[RCVoicePlayer defaultPlayer] stopPlayVoice];
+        if (![recalledMsg isKindOfClass:[RCMessage class]]) {
+            return;
         }
+        BOOL isDelete = ![recalledMsg.content isKindOfClass:[RCRecallNotificationMessage class]] ||
+            ((RCRecallNotificationMessage *)recalledMsg.content).isDelete;
+        long recalledMsgId = recalledMsg.messageId;
+        [strongSelf p_invalidateMessageMenuForUId:recalledMsg.messageUId messageId:recalledMsgId];
+        if (recalledMsgId > 0 && [RCVoicePlayer defaultPlayer].messageId == recalledMsgId) {
+            [self stopPlayingVoiceMessage];
+        }
+        [[RCMessageSelectionUtility sharedManager] removeMessageModelByMessage:recalledMsg];
+        if (isDelete && recalledMsg.threadInfo.parentId.length > 0) {
+            [strongSelf rc_threadMessageReplyDidUpdate:recalledMsg];
+        }
+        if (strongSelf.isThreadMessageDetail && strongSelf.threadParentId.length > 0 &&
+            [recalledMsg.messageUId isEqualToString:strongSelf.threadParentId]) {
+            RCThreadMessageResult *parentResult = [[RCThreadMessageResult alloc] init];
+            parentResult.parentStatus = isDelete ? 2 : 1;
+            parentResult.parentMessage = recalledMsg;
+            [strongSelf rc_updateThreadParentWithResult:parentResult];
+        }
+        
         [strongSelf.dataSource didRecallMessage:recalledMsg];
         if (strongSelf.enableUnreadMentionedIcon && recalledMsg.conversationType == strongSelf.conversationType &&
             [recalledMsg.targetId isEqual:strongSelf.targetId] &&
@@ -753,12 +1539,24 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             //遍历删除对应的@消息
             [strongSelf.dataSource removeMentionedMessage:recalledMsgId];
         }
-        if (strongSelf.referencingView && strongSelf.referencingView.referModel.messageId == recalledMsgId) {
+        RCMessageModel *referenceModel = [strongSelf currentReferenceInputBarMessageModel];
+        if (referenceModel &&
+            ((recalledMsg.messageUId.length > 0 && [referenceModel.messageUId isEqualToString:recalledMsg.messageUId]) ||
+             (recalledMsgId > 0 && referenceModel.messageId == recalledMsgId))) {
             [strongSelf.chatSessionInputBarControl resetToDefaultStatus];
             [strongSelf dismissReferencingView:strongSelf.referencingView];
             [RCAlertView showAlertController:nil message:RCLocalizedString(@"MessageRecallAlert") cancelTitle:RCLocalizedString(@"Confirm") inViewController:strongSelf];
         }
         [strongSelf updateLeftBarUnreadMessageCount:recalledMsg];
+        
+        if ([self edit_isMessageEditing]) {
+            // 刷新编辑输入框的引用消息状态
+            RCMessageModel *model = [RCMessageModel modelWithMessage:recalledMsg];
+            if (model) {
+                RCReferenceMessageStatus refStatus = isDelete ? RCReferenceMessageStatusDeleted : RCReferenceMessageStatusRecalled;
+                [strongSelf edit_refreshEditInputReferenceViewIfNeeded:@[model] status:refStatus];
+            }
+        }
     });
 }
 
@@ -777,20 +1575,23 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     NSDictionary *dic = notification.object;
     if ([self.targetId isEqualToString:dic[@"targetId"]] &&
         self.conversationType == [dic[@"conversationType"] intValue]) {
-        for (int i = 0; i < self.conversationDataRepository.count; i++) {
-            RCMessageModel *model = self.conversationDataRepository[i];
-            if ([model.messageUId isEqualToString:dic[@"messageUId"]]) {
-                NSDictionary *readerList = dic[@"readerList"];
-                model.readReceiptCount = readerList.count;
-                model.readReceiptInfo = [[RCReadReceiptInfo alloc] init];
-                model.readReceiptInfo.isReceiptRequestMessage = YES;
-                model.readReceiptInfo.userIdList = [NSMutableDictionary dictionaryWithDictionary:readerList];
-                //onReceiveMessageReadReceiptRequest 方法里面发送通知延时处理，response 不延时，会导致时序错乱
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [self.util sendMessageStatusNotification:CONVERSATION_CELL_STATUS_SEND_READCOUNT messageId:model.messageId progress:readerList.count];
-                });
-            }
+        NSArray<RCMessageModel *> *models = [self rrs_modelsForMessageUId:dic[@"messageUId"]];
+        RCMessageModel *model = models.firstObject;
+        if (!model) {
+            return;
         }
+        NSDictionary *readerList = dic[@"readerList"];
+        RCReadReceiptInfo *info = [[RCReadReceiptInfo alloc] init];
+        info.isReceiptRequestMessage = YES;
+        info.userIdList = [NSMutableDictionary dictionaryWithDictionary:readerList];
+        for (RCMessageModel *target in models) {
+            target.readReceiptCount = readerList.count;
+            target.readReceiptInfo = info;
+        }
+        //onReceiveMessageReadReceiptRequest 方法里面发送通知延时处理，response 不延时，会导致时序错乱
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self.util sendMessageStatusNotification:CONVERSATION_CELL_STATUS_SEND_READCOUNT messageId:model.messageId progress:model.readReceiptCount];
+        });
     }
 }
 
@@ -857,15 +1658,23 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (void)stopPlayingVoiceMessage {
-    if ([RCVoicePlayer defaultPlayer].isPlaying) {
-        [[RCVoicePlayer defaultPlayer] stopPlayVoice];
+    self.voicePlaybackGeneration++;
+    self.isContinuousPlaying = NO;
+    RCVoicePlayer *player = [RCVoicePlayer defaultPlayer];
+    if (player.owner == self) {
+        [player stopPlayVoice];
     }
 }
 
 - (void)onConnectionStatusChangedNotification:(NSNotification *)status {
     if (ConnectionStatus_Connected == [status.object integerValue]) {
-        [self.util syncReadStatus];
-        [self.util sendReadReceipt];
+        dispatch_main_async_safe(^{
+            [self updateThreadReplyCount];
+        });
+        if (!self.isThreadMessageDetail && !self.openedThreadDetail) {
+            [self.util syncReadStatus];
+            [self.util sendReadReceipt];
+        }
         [self sendGroupReadReceiptResponseForCache];
     }
 }
@@ -880,32 +1689,130 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self.chatSessionInputBarControl containerViewSizeChanged];
 }
 
-#pragma mark 语音连续播放
-- (void)receiveContinuousPlayNotification:(NSNotification *)notification {
-    if(!self.isConversationAppear) {
+- (void)onMessagesModifiedNotification:(NSNotification *)notification {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self onMessagesModifiedNotification:notification];
+        });
         return;
     }
-    if (self.enableContinuousReadUnreadVoice) {
-        if (!self.isContinuousPlaying) {
-            return;
+    NSArray<RCMessage *> *messages = notification.object;
+    NSMutableArray<RCMessageModel *> *models = [NSMutableArray array];
+    for (RCMessage *message in messages) {
+        if (message.conversationType == self.conversationType && [message.targetId isEqual:self.targetId] &&
+            [(message.channelId ?: @"") isEqualToString:(self.channelId ?: @"")]) {
+            RCMessageModel *model = [RCMessageModel modelWithMessage:message];
+            if (model) {
+                [models addObject:model];
+            }
         }
-        long messageId = [notification.object longValue];
-        RCConversationType conversationType = [notification.userInfo[@"conversationType"] longValue];
-        NSString *targetId = notification.userInfo[@"targetId"];
-        RCMessage *msg = [[RCCoreClient sharedCoreClient] getMessage:messageId];
-        if (messageId > 0 && conversationType == self.conversationType && [targetId isEqualToString:self.targetId] &&
-            msg.content.destructDuration == 0) {
+    }
 
-            [self performSelector:@selector(playNextVoiceMesage:)
-                       withObject:@(messageId)
-                       afterDelay:0.3f]; //延时0.3秒播放
+    __weak typeof(self) weakSelf = self;
+    [self.dataSource edit_reconcileAndRefreshEditedModels:models completion:^(NSArray<RCMessageModel *> *reconciled) {
+        [weakSelf edit_refreshReferenceViewContentIfNeeded:reconciled status:RCReferenceMessageStatusModified];
+    }];
+}
+
+/**
+ * 在线状态变化通知处理
+ * 
+ * @param notification 通知对象，userInfo 中包含 RCUserOnlineStatusChangedUserIdsKey
+ */
+- (void)onUserOnlineStatusChanged:(NSNotification *)notification {
+    if (![self isDisplayOnlineStatus]) {
+        return;
+    }
+    
+    NSArray<NSString *> *changedUserIds = notification.userInfo[RCKitUserOnlineStatusChangedUserIdsKey];
+    if (!changedUserIds || ![changedUserIds containsObject:self.targetId]) {
+        return;
+    }
+    
+    // 更新标题视图的在线状态
+    [self updateNavigationTitleOnlineStatus];
+}
+
+#pragma mark 语音连续播放
+- (void)receiveContinuousPlayNotification:(NSNotification *)notification {
+    if (!self.enableContinuousReadUnreadVoice) {
+        return;
+    }
+    RCConversationType conversationType = [notification.userInfo[@"conversationType"] longValue];
+    NSString *targetId = notification.userInfo[@"targetId"];
+    if (conversationType != self.conversationType || ![targetId isEqualToString:self.targetId]) {
+        return;
+    }
+    // 连续播放只由发起播放的页面推进。
+    if (!self.isContinuousPlaying || notification.userInfo[@"owner"] != self) {
+        return;
+    }
+    NSUInteger generation = self.voicePlaybackGeneration;
+    NSNumber *messageId = notification.object;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        RCVoicePlayer *player = [RCVoicePlayer defaultPlayer];
+        if (self && self.isContinuousPlaying && generation == self.voicePlaybackGeneration &&
+            player.owner == self && !player.isPlaying && player.messageId == messageId.longValue) {
+            [self playNextVoiceMesage:messageId];
         }
+    });
+}
+
+#pragma mark - 已读回执 v5
+- (void)didReceiveMessageReadReceiptResponses:(NSArray<RCReadReceiptResponseV5 *> *)responses {
+    [self rrs_didReceiveMessageReadReceiptResponses:responses];
+}
+
+
+#pragma mark -  输入框内输入了 @ 符号
+- (void)showChooseUserViewController:(void (^)(RCUserInfo *selectedUserInfo))selectedBlock
+                              cancel:(void (^)(void))cancelBlock {
+    RCBaseNavigationController *rootVC = nil;
+    if ([RCIM sharedRCIM].currentDataSourceType == RCDataSourceTypeInfoManagement) {
+        RCGroupMentionViewModel *vm = [RCGroupMentionViewModel viewModelWithGroupId:self.targetId
+                                                                      selectedBlock:selectedBlock
+                                                                             cancel:cancelBlock];
+        RCGroupMentionViewController *vc = [[RCGroupMentionViewController alloc] initWithViewModel:vm];
+        rootVC = [[RCBaseNavigationController alloc] initWithRootViewController:vc];
+    }else {
+        RCUserListViewController *userListVC = [[RCUserListViewController alloc] init];
+        userListVC.selectedBlock = selectedBlock;
+        userListVC.cancelBlock = cancelBlock;
+        userListVC.dataSource = self;
+        userListVC.navigationTitle = RCLocalizedString(@"SelectMentionedUser");
+        userListVC.maxSelectedUserNumber = 1;
+        rootVC = [[RCBaseNavigationController alloc] initWithRootViewController:userListVC];
+    }
+    //接口向后兼容--]]
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self presentViewController:rootVC functionTag:INPUT_MENTIONED_SELECT_TAG];
+    });
+}
+
+#pragma mark RCSelectingUserDataSource
+
+- (void)getSelectingUserIdList:(void (^)(NSArray<NSString *> *userIdList))completion {
+    [self getSelectingUserIdList:completion functionTag:INPUT_MENTIONED_SELECT_TAG];
+}
+
+- (RCUserInfo *)getSelectingUserInfo:(NSString *)userId {
+    if (self.conversationType == ConversationType_GROUP) {
+        return [[RCUserInfoCacheManager sharedManager] getUserInfo:userId inGroupId:self.targetId];
+    } else {
+        return [[RCUserInfoCacheManager sharedManager] getUserInfo:userId];
     }
 }
 
 #pragma mark - UIScrollViewDelegate
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
     self.isTouchScrolled = YES;
+    RCThreadScrollLog(self.dataSource, @"drag.begin");
+    if (self.edit_isMessageEditing) {
+        [self edit_hideEditBottomPanels];
+        return;
+    }
     if (self.chatSessionInputBarControl.currentBottomBarStatus != KBottomBarDefaultStatus &&
         self.chatSessionInputBarControl.currentBottomBarStatus != KBottomBarRecordStatus &&
         self.chatSessionInputBarControl.currentBottomBarStatus != KBottomBarDestructStatus) {
@@ -929,6 +1836,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 /// 调用scrollToItemAtIndexPath方法，滚动动画执行完时调用
 - (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
     [self.dataSource scrollDidEnd];
+    RCThreadScrollLog(self.dataSource, @"scroll.animationEnd");
     /// 请在停止滚动时、滚动动画执行完时更新右下角未读数气泡 或者在collectionview未处于底部时更新
     /// 又或者在撤回未读消息时更新，不要在其他时机更新，或者进行不必要的更新，浪费资源。
     [self updateUnreadMsgCountLabel];
@@ -939,6 +1847,20 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self.dataSource scrollDidEnd];
     [self updateUnreadMsgCountLabel];
     self.isTouchScrolled = NO;
+    [self updateThreadLocationBottomFollowAfterUserScroll:scrollView];
+    RCThreadScrollLog(self.dataSource, @"drag.decelerationEnd");
+}
+
+- (void)updateThreadLocationBottomFollowAfterUserScroll:(UIScrollView *)scrollView {
+    if (scrollView != self.conversationMessageCollectionView || ![self rc_isThreadMessageLocationProtected] ||
+        self.threadLocatedMessageUId.length > 0) {
+        return;
+    }
+    BOOL shouldFollow = [self.dataSource isAtLoadedThreadBottom];
+    if (self.threadShouldFollowNewIncomingMessages != shouldFollow) {
+        self.threadShouldFollowNewIncomingMessages = shouldFollow;
+        [self updateUnreadMsgCountLabel];
+    }
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
@@ -946,6 +1868,10 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         self.isTouchScrolled = NO;
     }
     [self.dataSource scrollDidEnd];
+    if (!decelerate) {
+        [self updateThreadLocationBottomFollowAfterUserScroll:scrollView];
+    }
+    RCThreadScrollLog(self.dataSource, @"drag.end willDecelerate=%d", decelerate);
 }
 
 //点击状态栏屏蔽系统动作手动滚动到顶部并加载历史消息
@@ -961,17 +1887,29 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
 - (void)scrollToBottomAnimated:(BOOL)animated {
     if ([self.conversationMessageCollectionView numberOfSections] == 0) {
+        RCThreadScrollLog(self.dataSource, @"scroll.skip noSection");
         return;
     }
     NSInteger count = [self.conversationMessageCollectionView numberOfItemsInSection:0];
     if (count <= 0) {
+        RCThreadScrollLog(self.dataSource, @"scroll.skip noItems");
         return;
     }
-    NSUInteger finalRow = count - 1;
-    NSIndexPath *finalIndexPath = [NSIndexPath indexPathForItem:finalRow inSection:0];
-    [self.conversationMessageCollectionView scrollToItemAtIndexPath:finalIndexPath
-                                                   atScrollPosition:UICollectionViewScrollPositionBottom
-                                                           animated:animated];
+    UICollectionView *collection = self.conversationMessageCollectionView;
+    if (self.isThreadMessageDetail) {
+        [collection layoutIfNeeded];
+        // 与会话滚动快照的贴底判定一致，给详情页底部的可见性设置行留出空间。
+        CGFloat bottomOffset = MAX(-collection.contentInset.top,
+            collection.contentSize.height - collection.bounds.size.height + collection.contentInset.bottom);
+        RCThreadScrollLog(self.dataSource, @"scroll.before animated=%d target=%.2f", animated, bottomOffset);
+        [collection setContentOffset:CGPointMake(collection.contentOffset.x, bottomOffset) animated:animated];
+        RCThreadScrollLog(self.dataSource, @"scroll.after animated=%d", animated);
+    } else {
+        NSIndexPath *finalIndexPath = [NSIndexPath indexPathForItem:count - 1 inSection:0];
+        [collection scrollToItemAtIndexPath:finalIndexPath
+                          atScrollPosition:UICollectionViewScrollPositionBottom
+                                  animated:animated];
+    }
     //页面滚动到最新处，右下方气泡消失
     [self.dataSource.unreadNewMsgArr removeAllObjects];
     [self updateUnreadMsgCountLabel];
@@ -1012,9 +1950,9 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             [(RCPublicServiceImgTxtMsgCell *)cell
                 setPublicServiceDelegate:(id<RCPublicServiceMessageCellDelegate>)self];
         }
-        [cell setDataModel:model];
         [cell setDelegate:self];
-    } else if (!messageContent && RCKitConfigCenter.message.showUnkownMessage) {
+        [cell setDataModel:model];
+    } else if ((!messageContent || [messageContent isKindOfClass:[RCUnknownMessage class]]) && RCKitConfigCenter.message.showUnkownMessage) {
         cell = [self rcUnkownConversationCollectionView:collectionView cellForItemAtIndexPath:indexPath];
         [cell setDataModel:model];
         [cell setDelegate:self];
@@ -1023,6 +1961,11 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         cell = [self rcConversationCollectionView:collectionView cellForItemAtIndexPath:indexPath];
 #pragma clang diagnostic pop
+    }
+
+    if ([cell isKindOfClass:RCImageMessageCell.class] &&
+        [self.downloadingThumbnailKeys containsObject:[self thumbnailKeyForModel:model]]) {
+        ((RCImageMessageCell *)cell).thumbnailLoading = YES;
     }
 
     if ((self.conversationType == ConversationType_PRIVATE || self.conversationType == ConversationType_Encrypted) &&
@@ -1036,6 +1979,9 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     //接口向后兼容 --]]
     [self willDisplayMessageCell:cell atIndexPath:indexPath];
     [self.dataSource removeMentionedMessage:model.messageId];
+    if ([cell isKindOfClass:RCStreamMessageCell.class]) {
+        ((RCStreamMessageCell *)cell).hostView = collectionView;
+    }
     return cell;
 }
 
@@ -1069,8 +2015,20 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
     RCMessageModel *model = [self.conversationDataRepository objectAtIndex:indexPath.row];
     model = [self.dataSource setModelIsDisplayNickName:model];
-    // 文本消息
-    if (model.cellSize.height > 0 &&
+    // isDisplayMessageTime 可能在异步加载/计数刷新后变化。若缓存高度仍是无时间标签的高度，
+    // 继续复用会让气泡和时间标签溢出到下一 cell，因此强制重新计算。
+    if (model.isDisplayMessageTime && model.cellSize.height > 0) {
+        CGFloat minimumTimeCellHeight =
+            TIME_LABEL_TOP + TIME_LABEL_HEIGHT + TIME_LABEL_AND_BASE_CONTENT_VIEW_SPACE +
+            RCKitConfigCenter.ui.globalMessagePortraitSize.height + BASE_CONTENT_VIEW_BOTTOM;
+        if (model.cellSize.height < minimumTimeCellHeight) {
+            model.cellSize = CGSizeZero;
+        }
+    }
+    // 线程文本的字号、引用和回复数会随开关变化，重载时须按当前配置测量。
+    BOOL hasThreadText = (model.isParent || model.parentId.length > 0) &&
+        [model.content isKindOfClass:[RCTextMessage class]];
+    if (!hasThreadText && model.cellSize.height > 0 &&
         !(model.conversationType == ConversationType_CUSTOMERSERVICE &&
           [model.content isKindOfClass:[RCTextMessage class]])) {
         if (model.isTranslated) { // 如果是翻译过的消息
@@ -1092,17 +2050,30 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
                                 referenceExtraHeight:extraHeight];
 
         if (size.width != 0 && size.height != 0) {
+            size = [self sizeByAppendingMessageReactionHeight:size model:model collectionView:collectionView];
+            if (hasThreadText && model.cellSize.height > 0 && (model.isTranslated || model.translating)) {
+                // Preserve the translation row while replacing its cached base text height.
+                CGSize translatedSize = model.isTranslated ? model.finalSize : model.translatingSize;
+                translatedSize.height += size.height - model.cellSize.height;
+                if (model.isTranslated) {
+                    model.finalSize = translatedSize;
+                } else {
+                    model.translatingSize = translatedSize;
+                }
+                model.cellSize = size;
+                return translatedSize;
+            }
             model.cellSize = size;
             return size;
         }
     }
 
-    if (!messageContent && RCKitConfigCenter.message.showUnkownMessage) {
+    if ((!messageContent || [messageContent isKindOfClass:[RCUnknownMessage class]])&& RCKitConfigCenter.message.showUnkownMessage) {
         CGSize _size = [self rcUnkownConversationCollectionView:collectionView
                                                          layout:collectionViewLayout
                                          sizeForItemAtIndexPath:indexPath];
         _size.height += [self.util referenceExtraHeight:RCUnknownMessageCell.class messageModel:model];
-        model.cellSize = _size;
+        model.cellSize = [self sizeByAppendingMessageReactionHeight:_size model:model collectionView:collectionView];
     } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -1112,10 +2083,22 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 #pragma clang diagnostic pop
         DebugLog(@"%@", NSStringFromCGSize(_size));
         _size.height += [self.util referenceExtraHeight:RCUnknownMessageCell.class messageModel:model];
-        model.cellSize = _size;
+        model.cellSize = [self sizeByAppendingMessageReactionHeight:_size model:model collectionView:collectionView];
     }
 
     return model.cellSize;
+}
+
+- (CGSize)sizeByAppendingMessageReactionHeight:(CGSize)size model:(RCMessageModel *)model collectionView:(UICollectionView *)collectionView {
+    if (!RCKitConfigCenter.message.enableMessageReaction || model.messageReactions.count == 0) {
+        return size;
+    }
+    CGFloat maxWidth = MIN([RCMessageCellTool getMessageContentViewMaxWidthWithContainerWidth:collectionView.bounds.size.width], collectionView.bounds.size.width - 80);
+    CGFloat reactionHeight = [RCMessageReactionView heightForMessageModel:model maxWidth:maxWidth];
+    if (reactionHeight > 0) {
+        size.height += reactionHeight;
+    }
+    return size;
 }
 
 - (RCMessageBaseCell *)rcUnkownConversationCollectionView:(UICollectionView *)collectionView
@@ -1162,6 +2145,27 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 - (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
 }
 
+- (void)collectionView:(UICollectionView *)collectionView willDisplayCell:(UICollectionViewCell *)cell forItemAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.row >= self.conversationDataRepository.count) {
+        return;
+    }
+    
+    RCMessageModel *model = [self.conversationDataRepository objectAtIndex:indexPath.row];
+    if (model.messageId <= 0 && [model.content isKindOfClass:RCImageV2Message.class] &&
+        model.content.destructDuration <= 0 && [cell isKindOfClass:RCImageMessageCell.class] &&
+        !((RCImageMessageCell *)cell).isThumbnailLoading) {
+        RCImageInfo *small = [RCImageV2Display imageOfType:RCImageTypeSmall content:(RCImageV2Message *)model.content];
+        if (small && ![RCImageV2Display localImage:small]) {
+            ((RCImageMessageCell *)cell).thumbnailLoading = YES;
+            [self downloadImageV2ThumbnailForModel:model];
+        }
+    }
+    if ([model rrs_shouldResponseReadReceiptV5] && model.messageUId) {
+        // 使用批量管理器处理已读回执 V5 响应
+        [self.readReceiptBatchManager addSubmitTask:model.messageUId];
+    }
+}
+
 - (RCMessageBaseCell *)rcConversationCollectionView:(UICollectionView *)collectionView
                              cellForItemAtIndexPath:(NSIndexPath *)indexPath {
 
@@ -1199,7 +2203,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
  *  @param imageMessageContent 图片消息内容
  */
 - (void)presentImagePreviewController:(RCMessageModel *)model {
-    [self presentImagePreviewController:model onlyPreviewCurrentMessage:NO];
+    [self presentImagePreviewController:model onlyPreviewCurrentMessage:self.isThreadMessageDetail];
 }
 
 - (void)presentImagePreviewController:(RCMessageModel *)model
@@ -1293,6 +2297,38 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
 }
 
+- (void)locationPicker:(id)locationPicker
+     didSelectLocation:(CLLocationCoordinate2D)location
+          locationName:(NSString *)locationName
+         mapScreenShot:(UIImage *)mapScreenShot {
+    Class locationMessageClass = NSClassFromString(@"RCLocationMessage");
+    SEL selector = NSSelectorFromString(@"messageWithLocationImage:location:locationName:");
+    if (!locationMessageClass || ![locationMessageClass respondsToSelector:selector]) {
+        return;
+    }
+
+    NSMethodSignature *signature = [locationMessageClass methodSignatureForSelector:selector];
+    if (!signature) {
+        return;
+    }
+
+    NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+    invocation.target = locationMessageClass;
+    invocation.selector = selector;
+    UIImage *locationImage = mapScreenShot;
+    NSString *safeLocationName = locationName ?: @"";
+    [invocation setArgument:&locationImage atIndex:2];
+    [invocation setArgument:&location atIndex:3];
+    [invocation setArgument:&safeLocationName atIndex:4];
+    [invocation invoke];
+
+    __unsafe_unretained RCMessageContent *tmpMessage = nil;
+    [invocation getReturnValue:&tmpMessage];
+    RCMessageContent *locationMessage = tmpMessage;
+    if (locationMessage) {
+        [self sendMessage:locationMessage pushContent:nil];
+    }
+}
 
 - (void)presentFilePreviewViewController:(RCMessageModel *)model {
     RCFilePreviewViewController *fileViewController = [[RCFilePreviewViewController alloc] init];
@@ -1325,6 +2361,10 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self.util doSendMessage:messageContent pushContent:pushContent];
 }
 
+- (BOOL)applyQuoteInfoIfActiveToMessage:(RCMessage *)message {
+    return [self.util applyQuoteInfoIfActiveToMessage:message];
+}
+
 - (void)sendMediaMessage:(RCMessageContent *)messageContent
              pushContent:(NSString *)pushContent
                appUpload:(BOOL)appUpload {
@@ -1332,17 +2372,27 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         [self sendMessage:messageContent pushContent:pushContent];
         return;
     }
+    messageContent = [self willSendMessage:messageContent];
+    if (messageContent == nil) {
+        return;
+    }
     __weak typeof(self) ws = self;
     RCConversationType conversationType = self.conversationType;
     NSString *targetId = [self.targetId copy];
-    [[RCCoreClient sharedCoreClient] sendMediaMessage:conversationType
-                                             targetId:targetId
-                                              content:messageContent
+    RCMessage *message = [[RCMessage alloc] initWithType:conversationType
+                                                targetId:targetId
+                                               channelId:self.channelId
+                                               direction:MessageDirection_SEND
+                                                 content:messageContent];
+    if (![self.util prepareOutgoingMessage:message]) {
+        return;
+    }
+    [[RCCoreClient sharedCoreClient] sendMediaMessage:message
                                           pushContent:pushContent
                                              pushData:@""
-                                             attached:^(RCMessage * _Nullable message) {
+                                             attached:^(RCMessage * _Nullable attachedMessage) {
         [[NSNotificationCenter defaultCenter] postNotificationName:@"RCKitSendingMessageNotification"
-                                                            object:message
+                                                            object:attachedMessage
                                                           userInfo:nil];
     }uploadPrepare:^(RCUploadMediaStatusListener *uploadListener) {
         [ws uploadMedia:uploadListener.currentMessage uploadListener:uploadListener];
@@ -1432,9 +2482,9 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     BOOL needUploadMedia = NO;
     if ([message.content isKindOfClass:[RCMediaMessageContent class]]) {
         RCMediaMessageContent *mediaMessage = (RCMediaMessageContent *)message.content;
-        if (mediaMessage.remoteUrl.length <= 0) {
+        if ([mediaMessage isKindOfClass:RCImageV2Message.class] || mediaMessage.remoteUrl.length <= 0) {
             needUploadMedia = YES;
-            [[RCIM sharedRCIM] sendMediaMessage:message pushContent:nil pushData:nil progress:nil successBlock:^(RCMessage *successMessage) {
+            [[RCIM sharedRCIM] sendMediaMessage:message pushContent:nil pushData:nil attached:nil progress:nil successBlock:^(RCMessage *successMessage) {
                 
             } errorBlock:^(RCErrorCode nErrorCode, RCMessage *errorMessage) {
                 
@@ -1501,24 +2551,34 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     });
 }
 
+#pragma mark - 消息编辑
+
+
+
+
 #pragma mark - RCChatSessionInputBarControlDelegate 输入工具栏回调
+
+- (BOOL)shouldFollowBottomOnInputBarChange {
+    return !self.applyingConversationSizeLayout &&
+        (![self rc_isThreadMessageLocationProtected] || [self.dataSource isAtTheBottomOfTableViewForLayout]);
+}
 
 - (void)chatInputBar:(RCChatSessionInputBarControl *)chatInputBar shouldChangeFrame:(CGRect)frame {
     if ([self updateReferenceViewFrame]) {
         return;
     }
+    BOOL shouldFollowBottom = [self shouldFollowBottomOnInputBarChange];
+    RCThreadScrollLog(self.dataSource, @"input.before top=%.2f follow=%d layout=%d appeared=%d located=%d status=%ld hidden=%d",
+                      CGRectGetMinY(frame), shouldFollowBottom, self.applyingConversationSizeLayout, self.isConversationAppear,
+                      self.locatedMessageSentTime != 0, (long)chatInputBar.currentBottomBarStatus, chatInputBar.hidden);
     CGRect collectionViewRect = self.conversationMessageCollectionView.frame;
     collectionViewRect.size.height = CGRectGetMinY(frame) - collectionViewRect.origin.y;
     if (!chatInputBar.hidden) {
         [self.conversationMessageCollectionView setFrame:collectionViewRect];
     }
-    if ([RCKitUtility isRTL]) {
-        [self.unreadRightBottomIcon setFrame:CGRectMake(5.5, self.chatSessionInputBarControl.frame.origin.y - 12 - 35, 35, 35)];
-    } else {
-        [self.unreadRightBottomIcon setFrame:CGRectMake(self.view.frame.size.width - 5.5 - 35, self.chatSessionInputBarControl.frame.origin.y - 12 - 35, 35, 35)];
-    }
+    [self updateUnreadMsgCountLabelFrame];
     
-    if (self.locatedMessageSentTime == 0 || self.isConversationAppear) {
+    if (shouldFollowBottom && (self.locatedMessageSentTime == 0 || self.isConversationAppear)) {
         //在viewwillapear和viewdidload之前，如果强制定位，则不滑动到底部
         if (self.dataSource.isLoadingHistoryMessage || [self isRemainMessageExisted]) {
             [self loadRemainMessageAndScrollToBottom:YES];
@@ -1526,9 +2586,14 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             [self scrollToBottomAnimated:NO];
         }
     }
+    RCThreadScrollLog(self.dataSource, @"input.after");
 }
 
 - (void)inputTextViewDidTouchSendKey:(UITextView *)inputTextView {
+    RCThreadScrollLog(self.dataSource, @"send.tap");
+    if (!RCKitIsTextWithinMessageInputLimit(inputTextView.text)) {
+        return;
+    }
     if ([self sendReferenceMessage:inputTextView.text]) {
         return;
     }
@@ -1543,12 +2608,14 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self p_sendTypingStatusIfNeedWithText:text];
     
     //接收 10 条以上消息,进入到聊天页面点击键盘使弹起,再次点击右上角 x 条未读消息,键盘输入文本，页面没有滚动到底部
-    if (self.dataSource.isLoadingHistoryMessage || [self isRemainMessageExisted]) {
+    if (![self rc_isThreadMessageLocationProtected] &&
+        (self.dataSource.isLoadingHistoryMessage || [self isRemainMessageExisted])) {
         [self loadRemainMessageAndScrollToBottom:YES];
     }
 }
 
 - (void)inputTextViewDidChange:(UITextView *)textView {
+    [self p_hideMessageLongPressMenuForTextView:textView];
     if (!self.placeholderLabel) {
         return;
     }
@@ -1559,11 +2626,43 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
 }
 
+- (void)p_hideMessageLongPressMenuForTextView:(UITextView *)textView {
+    if ([textView isKindOfClass:[RCTextView class]]) {
+        ((RCTextView *)textView).disableActionMenu = NO;
+    }
+
+    UIMenuController *menu = [UIMenuController sharedMenuController];
+    if (menu.menuItems.count > 0 || menu.isMenuVisible) {
+        if (@available(iOS 13.0, *)) {
+            [menu hideMenuFromView:self.view];
+        } else {
+            [menu setMenuVisible:NO animated:NO];
+        }
+        [menu setMenuItems:nil];
+    }
+    [[RCMenuController sharedMenuController] hideMenuAnimated:NO];
+}
+
+- (void)p_invalidateMessageMenuForUId:(NSString *)messageUId messageId:(long)messageId {
+    RCMessageModel *selected = self.currentSelectedModel;
+    BOOL matchesSelection = (messageUId.length > 0 && [selected.messageUId isEqualToString:messageUId]) ||
+        (messageId > 0 && selected.messageId == messageId);
+    if (!matchesSelection) {
+        return;
+    }
+    self.currentSelectedModel = nil;
+    if (self.isConversationAppear) {
+        RCTextView *inputTextView = [self edit_isMessageEditing]
+            ? self.editInputBarControl.editInputContainer.inputTextView
+            : self.chatSessionInputBarControl.inputTextView;
+        [self p_hideMessageLongPressMenuForTextView:inputTextView];
+    }
+}
+
 - (void)inputTextViewDidChangeOnEndVoiceTransfer:(UITextView *)inputTextView {
     // 讯飞语音输入的文字结束时，也要发送“正在输入”消息
     [self p_sendTypingStatusIfNeedWithText:inputTextView.text];
 }
-
 
 - (void)p_sendTypingStatusIfNeedWithText:(NSString *)text {
     if (RCKitConfigCenter.message.enableTypingStatus && ![text isEqualToString:@"\n"]) {
@@ -1667,11 +2766,14 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (void)emojiView:(RCEmojiBoardView *)emojiView didTouchSendButton:(UIButton *)sendButton {
-    if ([self sendReferenceMessage:self.chatSessionInputBarControl.inputTextView.text]) {
+    NSString *inputText = self.chatSessionInputBarControl.inputTextView.text;
+    if (!RCKitIsTextWithinMessageInputLimit(inputText)) {
         return;
     }
-    RCTextMessage *rcTextMessage =
-        [RCTextMessage messageWithContent:self.chatSessionInputBarControl.inputTextView.text];
+    if ([self sendReferenceMessage:inputText]) {
+        return;
+    }
+    RCTextMessage *rcTextMessage = [RCTextMessage messageWithContent:inputText];
     rcTextMessage.mentionedInfo = self.chatSessionInputBarControl.mentionedInfo;
 
     [self sendMessage:rcTextMessage pushContent:nil];
@@ -1745,6 +2847,14 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 //选择相册图片或者拍照回调
 - (void)imageDidCapture:(UIImage *)image {
     [self becomeFirstResponder];
+    if ([[RCCoreClient sharedCoreClient] getAppSettings].isImageV2Enable) {
+        RCImageV2Config *config = [[RCImageV2Config alloc] init];
+        config.original = YES;
+        RCImageV2Message *message = [RCImageV2Message messageWithImage:image config:config];
+        self.isTakeNewPhoto = YES;
+        [self sendMessage:message pushContent:nil];
+        return;
+    }
     image = [RCKitUtility fixOrientation:image];
     RCImageMessage *imageMessage = [RCImageMessage messageWithImage:image];
     self.isTakeNewPhoto = YES;
@@ -1763,10 +2873,17 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 //文件列表被选中
 - (void)fileDidSelect:(NSArray *)filePathList {
     [self becomeFirstResponder];
+    NSArray *filePaths = [filePathList copy];
+    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        for (NSString *filePath in filePathList) {
+        for (NSString *filePath in filePaths) {
             RCFileMessage *fileMessage = [RCFileMessage messageWithFile:filePath];
-            [self sendMessage:fileMessage pushContent:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf) {
+                    [strongSelf sendMessage:fileMessage pushContent:nil];
+                }
+            });
             [NSThread sleepForTimeInterval:0.5];
         }
     });
@@ -1817,11 +2934,33 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
 }
 
-- (RCUserInfo *)getSelectingUserInfo:(NSString *)userId {
-    if (self.conversationType == ConversationType_GROUP) {
-        return [[RCUserInfoCacheManager sharedManager] getUserInfo:userId inGroupId:self.targetId];
-    } else {
-        return [[RCUserInfoCacheManager sharedManager] getUserInfo:userId];
+
+- (NSDictionary *)getDraftExtraInfo {
+    RCMessageModel *referenceModel = [self currentReferenceInputBarMessageModel];
+    NSString *messageUId = [referenceModel.messageUId copy];
+    return messageUId.length > 0 ? @{ RCKitReferencedMessageUId: messageUId } : @{};
+}
+
+- (void)didSetDraft:(NSDictionary *)info {
+    NSString *referencedMessageUId = info[RCKitReferencedMessageUId];
+    if (referencedMessageUId.length) {
+        [RCCoreClient.sharedCoreClient getMessageByUId:referencedMessageUId completion:^(RCMessage * _Nullable message) {
+            if (message.messageId == 0 || [message.content isKindOfClass:[RCRecallNotificationMessage class]]) {
+                return;
+            }
+            for (RCMessageModel *model in self.conversationDataRepository) {
+                if ([model.messageUId isEqualToString:referencedMessageUId]) {
+                    self.currentSelectedModel = model;
+                    break;
+                }
+            }
+            if (!self.currentSelectedModel) {
+                self.currentSelectedModel = [RCMessageModel modelWithMessage:message];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self onReferenceMessageCellAndEditing:NO];
+            });
+        }];
     }
 }
 
@@ -1842,16 +2981,40 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     } else if ([self.currentSelectedModel.content isKindOfClass:[RCReferenceMessage class]]) {
         RCReferenceMessage *refer = (RCReferenceMessage *)self.currentSelectedModel.content;
         [pasteboard setString:refer.content];
+    } else if ([self.currentSelectedModel.content isKindOfClass:RCStreamMessage.class]) {
+        RCStreamMessage *stream = (RCStreamMessage *)self.currentSelectedModel.content;
+        if (stream.isSync) {
+            NSString *content = stream.content;
+            if (stream.content.length > RCStreamMessageTextLimit) {
+                content = [content substringToIndex:RCStreamMessageTextLimit];
+            }
+            [pasteboard setString:content];
+            return;
+        }
+        RCStreamSummaryModel *summary = [RCStreamUtilities parserStreamSummary:self.currentSelectedModel];
+        [pasteboard setString:summary.summary];
     }
 }
 //删除消息内容
+- (void)onThreadMessageMenuItem:(id)sender {
+    NSString *messageUId = self.currentSelectedModel.messageUId;
+    if (messageUId.length == 0) {
+        return;
+    }
+    RCMessageModel *model = [self.util modelByMessageUId:messageUId];
+    if (![self shouldShowThreadMessageMenuItemForModel:model]) {
+        return;
+    }
+    [self openThreadMessageDetailWithParentModel:model targetReplyModel:nil];
+}
+
 - (void)onDeleteMessage:(id)sender {
     self.chatSessionInputBarControl.inputTextView.disableActionMenu = NO;
     RCMessageModel *model = self.currentSelectedModel;
 
     //删除消息时如果是当前播放的消息就停止播放
-    if ([RCVoicePlayer defaultPlayer].isPlaying && [RCVoicePlayer defaultPlayer].messageId == model.messageId) {
-        [[RCVoicePlayer defaultPlayer] stopPlayVoice];
+    if ([RCVoicePlayer defaultPlayer].messageId == model.messageId) {
+        [self stopPlayingVoiceMessage];
     }
     RCNetworkStatus currentStatus = [[RCCoreClient sharedCoreClient] getCurrentNetworkStatus];
     if (model.messageUId.length > 0 && currentStatus == RC_NotReachable) {
@@ -1908,6 +3071,10 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         });
     }
 }
+
+- (RCMessageModel *)translationModelForMessageID:(NSInteger)messageId {
+    return [self.util modelByMessageID:messageId];
+}
 - (void)scrollToShowCellAt:(NSIndexPath *)indexPath {
    
     [self.conversationMessageCollectionView scrollToItemAtIndexPath:indexPath
@@ -1938,44 +3105,76 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             [[RCKitUtility getKeyWindow] addSubview:recallMessageImageView];
             [recallMessageImageView setCenter:CGPointMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2)];
             [recallMessageImageView startAnimating];
-            __weak typeof(self) ws = self;
+            // 为兼容原有逻辑，此处从原消息配置中读取一次。
+            RCRecallMessageOption *option = [[RCRecallMessageOption alloc] init];
+            option.disableNotification = msg.messageConfig.disableNotification;
             [[RCCoreClient sharedCoreClient] recallMessage:msg
-                pushContent:nil
-                success:^(long messageId) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if ([RCVoicePlayer defaultPlayer].isPlaying &&
-                            [RCVoicePlayer defaultPlayer].messageId == msg.messageId) {
-                            [[RCVoicePlayer defaultPlayer] stopPlayVoice];
-                        }
-
-                        [ws reloadRecalledMessage:messageId];
-
-                        [recallMessageImageView stopAnimating];
-                        [recallMessageImageView removeFromSuperview];
-                        // private method
-                        [[NSNotificationCenter defaultCenter] postNotificationName:@"RCEConversationUpdateNotification"
-                                                                            object:nil];
-                    });
-                }
-                error:^(RCErrorCode errorcode) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-
-                        [recallMessageImageView stopAnimating];
-                        [recallMessageImageView removeFromSuperview];
-                        [RCAlertView showAlertController:nil message:RCLocalizedString(@"MessageRecallFailed") cancelTitle:RCLocalizedString(@"OK") inViewController:self];
-                    });
-                }];
+                                                    option:option
+                                               pushContent:nil
+                                                   success:^(RCMessage * _Nonnull recalledMessage) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if ([RCVoicePlayer defaultPlayer].messageId == msg.messageId) {
+                        [self stopPlayingVoiceMessage];
+                    }
+                    
+                    [recallMessageImageView stopAnimating];
+                    [recallMessageImageView removeFromSuperview];
+                    // private method
+                    [[NSNotificationCenter defaultCenter] postNotificationName:@"RCEConversationUpdateNotification"
+                                                                        object:nil];
+                    // 本地主动撤回不会触发接收回调，复用远端撤回的完整消息通知路径。
+                    [[NSNotificationCenter defaultCenter] postNotificationName:RCKitDispatchRecallMessageDetailNotification
+                                                                        object:recalledMessage
+                                                                      userInfo:nil];
+                    // 同时通知会话列表同步摘要。
+                    [[NSNotificationCenter defaultCenter] postNotificationName:RCKitDispatchRecallMessageNotification
+                                                                        object:@(recalledMessage.messageId)];
+                });
+            } error:^(RCErrorCode errorCode) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    
+                    [recallMessageImageView stopAnimating];
+                    [recallMessageImageView removeFromSuperview];
+                    [RCAlertView showAlertController:nil message:RCLocalizedString(@"MessageRecallFailed") cancelTitle:RCLocalizedString(@"OK") inViewController:self];
+                });
+            }];
         });
     }];
 }
+
+// 新增传入 message 的刷新方法
+- (void)reloadRecalledMessageWithMessage:(RCMessage *)recalledMessage {
+    [self.dataSource didReloadRecalledMessageWithMessage:recalledMessage];
+    
+    if ([self edit_isMessageEditing]) {
+        RCMessageModel *model = [RCMessageModel modelWithMessage:recalledMessage];
+        if (model) {
+            [self edit_refreshEditInputReferenceViewIfNeeded:@[model] status:RCReferenceMessageStatusRecalled];
+        }
+    }
+}
+
 //重新加载撤回消息
 - (void)reloadRecalledMessage:(long)recalledMsgId {
-    [self.dataSource didReloadRecalledMessage:recalledMsgId];
+    [self p_invalidateMessageMenuForUId:nil messageId:recalledMsgId];
+    if ([self edit_isMessageEditing]) {
+        [[RCCoreClient sharedCoreClient] getMessage:recalledMsgId completion:^(RCMessage * _Nullable message) {
+            [self reloadRecalledMessageWithMessage:message];
+        }];
+    } else {
+        [self reloadRecalledMessageAndReferenceView:recalledMsgId];
+    }
+}
 
-    if (self.referencingView && self.referencingView.referModel.messageId == recalledMsgId) {
+- (void)reloadRecalledMessageAndReferenceView:(long)recalledMsgId {
+    [self.dataSource didReloadRecalledMessage:recalledMsgId];
+    
+    RCMessageModel *referenceModel = [self currentReferenceInputBarMessageModel];
+    if (referenceModel && referenceModel.messageId == recalledMsgId) {
         [self dismissReferencingView:self.referencingView];
     }
 }
+
 //删除消息
 - (void)deleteMessage:(RCMessageModel *)model {
     [self deleteMessage:model memoryOnly:NO];
@@ -1987,6 +3186,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 ///   - model: model
 ///   - memoryOnly: 只删除内存数据(针对阅后即焚)
 - (void)deleteMessage:(RCMessageModel *)model memoryOnly:(BOOL)memoryOnly {
+    [self p_invalidateMessageMenuForUId:model.messageUId messageId:model.messageId];
     if (self.conversationDataRepository.count == 0) {
         return;
     }
@@ -2005,7 +3205,11 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
                 if (nextModel && !nextModel.isDisplayMessageTime) {
                     nextModel.isDisplayMessageTime = YES;
                     nextModel.cellSize = CGSizeZero;
-                    [self.conversationMessageCollectionView reloadItemsAtIndexPaths:@[[NSIndexPath indexPathForItem:nextIndex inSection:0]]];
+                    NSInteger collectionCount = [self.conversationMessageCollectionView numberOfItemsInSection:0];
+                    if (collectionCount == (NSInteger)self.conversationDataRepository.count &&
+                        nextIndex < collectionCount) {
+                        [self.conversationMessageCollectionView reloadItemsAtIndexPaths:@[[NSIndexPath indexPathForItem:nextIndex inSection:0]]];
+                    }
                 }
             }
         }
@@ -2038,8 +3242,12 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
     [self.conversationDataRepository removeObjectAtIndex:indexPath.item];
     //偶现 查看阅后即焚小视频或者图片， 切换到后台在进入崩溃，原因是 indexPath 越界，怀疑从后台进入后会自动重新刷新 collecttionView
-    if (indexPath.row < [self.conversationMessageCollectionView numberOfItemsInSection:0]) {
+    NSInteger collectionCount = [self.conversationMessageCollectionView numberOfItemsInSection:0];
+    if (collectionCount == (NSInteger)self.conversationDataRepository.count + 1 &&
+        indexPath.row < collectionCount) {
         [self.conversationMessageCollectionView deleteItemsAtIndexPaths:[NSArray arrayWithObject:indexPath]];
+    } else {
+        [self.conversationMessageCollectionView reloadData];
     }
     
     [self deleteOldMessageNotificationMessageIfNeed];
@@ -2048,6 +3256,16 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         if ([[RCMessageSelectionUtility sharedManager] isContainMessage:model]) {
             [[RCMessageSelectionUtility sharedManager] removeMessageModel:model];
         }
+    }
+    // 消息删除后，清理引用消息
+    RCMessageModel *referenceModel = [self currentReferenceInputBarMessageModel];
+    if (referenceModel && referenceModel.messageId == model.messageId) {
+        [self dismissReferencingView:self.referencingView];
+    }
+    if (model.messageUId.length > 0) {
+        [self.dataSource edit_setUIReferenceMessagesEditStatus:RCReferenceMessageStatusDeleted forMessageUIds:@[model.messageUId]];
+        
+        [self edit_refreshEditInputReferenceViewIfNeeded:@[model] status:RCReferenceMessageStatusDeleted];
     }
 }
 
@@ -2060,36 +3278,89 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         if ([lastOldModel.content isKindOfClass:[RCOldMessageNotificationMessage class]]) {
             NSIndexPath *indexPath = [NSIndexPath indexPathForRow:0 inSection:0];
             [self.conversationDataRepository removeObject:lastOldModel];
-            [self.conversationMessageCollectionView deleteItemsAtIndexPaths:[NSArray arrayWithObject:indexPath]];
+            NSInteger collectionCount = [self.conversationMessageCollectionView numberOfItemsInSection:0];
+            if (collectionCount == (NSInteger)self.conversationDataRepository.count + 1 &&
+                indexPath.row < collectionCount) {
+                [self.conversationMessageCollectionView deleteItemsAtIndexPaths:[NSArray arrayWithObject:indexPath]];
+            }
 
             //删除“以上是历史消息”之后，会话的第一条消息显示时间，并且调整高度
-            RCMessageModel *topMsg = (self.conversationDataRepository)[0];
-            topMsg.isDisplayMessageTime = YES;
-            topMsg.cellSize = CGSizeMake(topMsg.cellSize.width, topMsg.cellSize.height + 30);
-            RCMessageCell *__cell = (RCMessageCell *)[self.conversationMessageCollectionView
-                cellForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]];
-            if (__cell) {
-                [__cell setDataModel:topMsg];
+            if (self.conversationDataRepository.count > 0) {
+                RCMessageModel *topMsg = (self.conversationDataRepository)[0];
+                topMsg.isDisplayMessageTime = YES;
+                topMsg.cellSize = CGSizeMake(topMsg.cellSize.width, topMsg.cellSize.height + 30);
+                RCMessageCell *__cell = (RCMessageCell *)[self.conversationMessageCollectionView
+                    cellForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]];
+                if (__cell) {
+                    [__cell setDataModel:topMsg];
+                }
             }
             [self.conversationMessageCollectionView reloadData];
         }
-        if ([lastNewModel.content isKindOfClass:[RCOldMessageNotificationMessage class]]) {
+        if (self.conversationDataRepository.count > 0 &&
+            lastNewModel == self.conversationDataRepository.lastObject &&
+            [lastNewModel.content isKindOfClass:[RCOldMessageNotificationMessage class]]) {
             NSIndexPath *indexPath =
                 [NSIndexPath indexPathForRow:self.conversationDataRepository.count - 1 inSection:0];
             [self.conversationDataRepository removeObject:lastNewModel];
-            [self.conversationMessageCollectionView deleteItemsAtIndexPaths:[NSArray arrayWithObject:indexPath]];
+            NSInteger collectionCount = [self.conversationMessageCollectionView numberOfItemsInSection:0];
+            if (collectionCount == (NSInteger)self.conversationDataRepository.count + 1 &&
+                indexPath.row < collectionCount) {
+                [self.conversationMessageCollectionView deleteItemsAtIndexPaths:[NSArray arrayWithObject:indexPath]];
+            } else {
+                [self.conversationMessageCollectionView reloadData];
+            }
         }
+    }
+}
+
+- (void)clearConversationUnreadStatus {
+    [self clearConversationUnreadStatusBeforeTimestamp:0];
+}
+
+- (void)clearConversationUnreadStatusBeforeTimestamp:(long long)timestamp {
+    NSString *channelId = self.channelId ?: @"";
+    RCConversationIdentifier *identifier = [[RCConversationIdentifier alloc]
+        initWithConversationIdentifier:self.conversationType targetId:self.targetId channelId:channelId];
+    __weak typeof(self) weakSelf = self;
+    void (^completion)(BOOL) = ^(BOOL ret) {
+        if (!ret) {
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:RCKitConversationReadStatusDidChangeNotification
+                                                                object:identifier];
+            [weakSelf notifyUpdateUnreadMessageCount];
+        });
+    };
+    if (timestamp > 0) {
+        [[RCChannelClient sharedChannelManager] clearMessagesUnreadStatus:identifier.type
+                                                                targetId:identifier.targetId
+                                                               channelId:channelId
+                                                                    time:timestamp
+                                                              completion:completion];
+    } else {
+        [[RCChannelClient sharedChannelManager] clearMessagesUnreadStatus:identifier.type
+                                                                targetId:identifier.targetId
+                                                               channelId:channelId
+                                                              completion:completion];
     }
 }
 
 - (void)notifyUpdateUnreadMessageCount {
     __weak typeof(self) __weakself = self;
-    //如果消息是选择状态，不更新leftBar
-    if (self.allowsMessageCellSelection) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(__weakself) strongSelf = __weakself;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(__weakself) strongSelf = __weakself;
+        if (!strongSelf) {
+            return;
+        }
+        if (strongSelf.allowsMessageCellSelection) {
+            if (strongSelf.hasMultiSelectNavigationItems) {
+                return;
+            }
             strongSelf.rightBarButtonItems = strongSelf.navigationItem.rightBarButtonItems;
-            strongSelf.leftBarButtonItems = strongSelf.navigationItem.leftBarButtonItems;
+            strongSelf.leftItemsBeforeMultiSelect = strongSelf.navigationItem.leftBarButtonItems;
+            strongSelf.hasMultiSelectNavigationItems = YES;
             strongSelf.navigationItem.rightBarButtonItems = nil;
             strongSelf.navigationItem.leftBarButtonItems = nil;
             UIBarButtonItem *left =
@@ -2100,29 +3371,29 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
             [left setTintColor:RCKitConfigCenter.ui.globalNavigationBarTintColor];
             strongSelf.navigationItem.leftBarButtonItem = left;
-        });
-    } else {
-        if(!self.displayConversationTypeArray) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                __strong typeof(__weakself) strongSelf = __weakself;
-                strongSelf.navigationItem.leftBarButtonItems = strongSelf.leftBarButtonItems;
-                strongSelf.leftBarButtonItems = nil;
+        } else {
+            if(!strongSelf.displayConversationTypeArray) {
+                if (!strongSelf.hasMultiSelectNavigationItems) {
+                    return;
+                }
+                strongSelf.hasMultiSelectNavigationItems = NO;
+                strongSelf.navigationItem.leftBarButtonItems = strongSelf.leftItemsBeforeMultiSelect;
+                strongSelf.leftItemsBeforeMultiSelect = nil;
                 if (strongSelf.conversationType != ConversationType_Encrypted && strongSelf.rightBarButtonItems) {
                     strongSelf.navigationItem.rightBarButtonItems = strongSelf.rightBarButtonItems;
                     strongSelf.rightBarButtonItems = nil;
                 }
-            });
-            return;
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self.navigationItem setLeftBarButtonItems:[self getLeftBackButton]];
-            self.leftBarButtonItems = nil;
-            if (self.rightBarButtonItems) {
-                self.navigationItem.rightBarButtonItems = self.rightBarButtonItems;
-                self.rightBarButtonItems = nil;
+                return;
             }
-        });
-    }
+            [strongSelf refreshConversationBackItems];
+            strongSelf.hasMultiSelectNavigationItems = NO;
+            strongSelf.leftItemsBeforeMultiSelect = nil;
+            if (strongSelf.rightBarButtonItems) {
+                strongSelf.navigationItem.rightBarButtonItems = strongSelf.rightBarButtonItems;
+                strongSelf.rightBarButtonItems = nil;
+            }
+        }
+    });
 }
 
 
@@ -2214,13 +3485,276 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     if (![RCIM sharedRCIM].embeddedWebViewPreferred && RC_IOS_SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(@"9.0")) {
         viewController = [[SFSafariViewController alloc] initWithURL:[NSURL URLWithString:url]];
     } else {
-        viewController = [[RCPublicServiceClient sharedPublicServiceClient] getPublicServiceWebViewController:url];
+        viewController = [RCKitUtility getPublicServiceWebViewController:url];
         [viewController setValue:RCKitConfigCenter.ui.globalNavigationBarTintColor forKey:@"backButtonTextColor"];
     }
     [self didTapImageTxtMsgCell:url webViewController:viewController];
 }
 - (void)didLongTouchPublicServiceMessageCell:(RCMessageModel *)model inView:(UIView *)view {
     [self didLongTouchMessageCell:model inView:view];
+}
+
+#pragma mark - Thread Message
+
+- (void)openThreadMessageDetailWithParentModel:(RCMessageModel *)parentModel
+                                targetReplyModel:(nullable RCMessageModel *)targetReplyModel {
+    if (![RCThreadMessageManager isThreadMessageEnabled] || self.conversationType == ConversationType_SYSTEM) {
+        return;
+    }
+    // 长按线程回复时，parentModel 实际是回复本身；必须用其 parentId 打开所属线程并定位该回复。
+    RCMessageModel *resolvedReplyModel = targetReplyModel;
+    if (!resolvedReplyModel && parentModel.parentId.length > 0) {
+        resolvedReplyModel = parentModel;
+    }
+    NSString *parentId = resolvedReplyModel ? resolvedReplyModel.parentId : parentModel.messageUId;
+    if (parentId.length <= 0) {
+        return;
+    }
+    if (!resolvedReplyModel) {
+        BOOL canOpenParent = [self hasViewableThreadForModel:parentModel]
+            ? [RCThreadMessageManager canAccessThreadForModel:parentModel]
+            : [self shouldShowThreadMessageMenuItemForModel:parentModel];
+        if (!canOpenParent) {
+            return;
+        }
+    }
+    self.suppressUnreadClearOnce = YES;
+    RCMessageModel *parentDisplayModel = resolvedReplyModel ? nil : parentModel;
+    RCThreadMessageDetailViewController *viewController =
+        [[RCThreadMessageDetailViewController alloc] initWithConversationType:self.conversationType
+                                                                    targetId:self.targetId
+                                                                   channelId:self.channelId
+                                                                    parentId:parentId
+                                                               parentMessage:parentDisplayModel
+                                                               targetReply:resolvedReplyModel];
+    self.openedThreadDetail = viewController;
+    viewController.threadSourceConversation = self;
+    if (self.navigationController) {
+        [self.navigationController pushViewController:viewController animated:YES];
+    } else {
+        [self presentViewController:viewController animated:YES completion:nil];
+    }
+}
+
+- (void)handleReturnFromThreadDetail:(RCConversationViewController *)threadDetail {
+    if (threadDetail != self.openedThreadDetail || threadDetail.parentViewController ||
+        threadDetail.presentingViewController) {
+        return;
+    }
+    self.openedThreadDetail = nil;
+    self.suppressUnreadClearOnce = NO;
+    if (!self.isConversationAppear || !self.viewIfLoaded.window || self.presentedViewController ||
+        (self.navigationController && self.navigationController.topViewController != self) ||
+        UIApplication.sharedApplication.applicationState == UIApplicationStateBackground ||
+        self.conversationType != threadDetail.conversationType || ![self.targetId isEqualToString:threadDetail.targetId] ||
+        ![(self.channelId ?: @"") isEqualToString:(threadDetail.channelId ?: @"")]) {
+        return;
+    }
+
+    [self.util syncReadStatusAfterThreadReturn];
+    if (self.conversationType != ConversationType_ULTRAGROUP) {
+        [self clearConversationUnreadStatus];
+    }
+}
+
+- (void)refreshThreadParentLayoutsIfNeeded {
+    if (!self.needsThreadParentLayoutRefresh || self.isThreadMessageDetail ||
+        ![RCThreadMessageManager isThreadMessageEnabled]) {
+        return;
+    }
+    self.needsThreadParentLayoutRefresh = NO;
+
+    NSMutableArray<NSIndexPath *> *indexPaths = [NSMutableArray array];
+    [self.conversationDataRepository enumerateObjectsUsingBlock:^(RCMessageModel *model, NSUInteger index, BOOL *stop) {
+        if (model.isParent && model.parentId.length == 0) {
+            // 返回会话时按最终计数重算；最后一条回复被删除后也要移除原来的回复区。
+            model.cellSize = CGSizeZero;
+            [indexPaths addObject:[NSIndexPath indexPathForItem:index inSection:0]];
+        }
+    }];
+    if (indexPaths.count > 0) {
+        [self reloadMessageReactionAtIndexPaths:indexPaths];
+    }
+}
+
+- (void)updateThreadReplyCount {
+    if (![RCThreadMessageManager isThreadMessageEnabled]) {
+        return;
+    }
+    RCConversationIdentifier *identifier = [[RCConversationIdentifier alloc]
+        initWithConversationIdentifier:self.conversationType targetId:self.targetId channelId:self.channelId];
+    [[RCThreadMessageManager sharedManager] loadCountsForModels:self.conversationDataRepository
+                                        conversationIdentifier:identifier];
+}
+
+- (void)rc_onThreadMessageCountDidUpdate:(NSNotification *)notification {
+    NSDictionary *userInfo = notification.userInfo;
+    if ([userInfo[@"conversationType"] integerValue] != self.conversationType ||
+        ![userInfo[@"targetId"] isEqualToString:self.targetId] ||
+        ![(userInfo[@"channelId"] ?: @"") isEqualToString:(self.channelId ?: @"")]) {
+        return;
+    }
+    [self rc_threadMessageCountDidUpdateWithUserInfo:userInfo];
+}
+
+- (void)rc_onThreadMessageDidDelete:(NSNotification *)notification {
+    if (notification.object == self) {
+        return;
+    }
+    NSDictionary *userInfo = notification.userInfo;
+    if ([userInfo[@"conversationType"] integerValue] != self.conversationType ||
+        ![userInfo[@"targetId"] isEqualToString:self.targetId] ||
+        ![(userInfo[@"channelId"] ?: @"") isEqualToString:(self.channelId ?: @"")]) {
+        return;
+    }
+    dispatch_main_async_safe(^{
+        long messageId = [userInfo[@"messageId"] longValue];
+        NSString *messageUId = userInfo[@"messageUId"];
+        RCMessageModel *notifiedModel = userInfo[@"messageModel"];
+
+        RCMessageModel *localModel = nil;
+        if (messageUId.length > 0) {
+            localModel = [self.util modelByMessageUId:messageUId];
+        }
+        if (!localModel && messageId > 0) {
+            localModel = [self.util modelByMessageID:messageId];
+        }
+        if (localModel) {
+            [self deleteMessage:localModel memoryOnly:YES];
+            return;
+        }
+        [self p_invalidateMessageMenuForUId:messageUId messageId:messageId];
+        // 目标消息不在当前页数据中（例如历史消息未加载）时，仍需清理引用输入条并刷新引用它的消息卡片。
+        RCMessageModel *referenceModel = [self currentReferenceInputBarMessageModel];
+        BOOL matchesReference = referenceModel &&
+            ((messageUId.length > 0 && [referenceModel.messageUId isEqualToString:messageUId]) ||
+             (messageId > 0 && referenceModel.messageId == messageId));
+        if (matchesReference) {
+            [self dismissReferencingView:self.referencingView];
+        }
+        if (messageUId.length > 0) {
+            [self.dataSource edit_setUIReferenceMessagesEditStatus:RCReferenceMessageStatusDeleted
+                                                    forMessageUIds:@[ messageUId ]];
+            if (notifiedModel) {
+                [self edit_refreshEditInputReferenceViewIfNeeded:@[ notifiedModel ]
+                                                          status:RCReferenceMessageStatusDeleted];
+            }
+        }
+    });
+}
+
+- (void)rc_threadMessageCountDidUpdateWithUserInfo:(NSDictionary *)userInfo {
+    NSDictionary<NSString *, NSDictionary *> *countsByParentId = userInfo[@"countsByParentId"];
+    NSString *parentId = userInfo[@"parentId"];
+    if (!countsByParentId && parentId.length > 0) {
+        countsByParentId = @{ parentId : userInfo };
+    }
+    if (countsByParentId.count == 0 || self.isThreadMessageDetail) {
+        return;
+    }
+    NSMutableArray<RCMessageModel *> *changedModels = [NSMutableArray array];
+    NSArray<RCMessageModel *> *models = self.conversationDataRepository;
+    if (self.dataSource.cachedReloadMessages.count > 0) {
+        models = [models arrayByAddingObjectsFromArray:self.dataSource.cachedReloadMessages];
+    }
+    for (RCMessageModel *model in models) {
+        if (model.parentId.length > 0 || model.messageUId.length == 0) {
+            continue;
+        }
+        NSDictionary *countInfo = countsByParentId[model.messageUId];
+        if (!countInfo[@"replyCount"]) {
+            continue;
+        }
+        NSInteger count = MAX([countInfo[@"replyCount"] integerValue], 0);
+        model.threadLastReplyTime = [countInfo[@"lastReplyTime"] longLongValue];
+        if (!model.isParent || model.threadReplyCount != count) {
+            model.isParent = YES;
+            model.threadReplyCount = count;
+            model.cellSize = CGSizeZero;
+            [changedModels addObject:model];
+        }
+    }
+    [self rc_refreshThreadCountCellsForModels:changedModels];
+}
+
+- (void)rc_refreshThreadCountCellsForModels:(NSArray<RCMessageModel *> *)models {
+    if (models.count == 0) {
+        return;
+    }
+    if (!self.isConversationAppear && (!self.viewIfLoaded.window || self.openedThreadDetail)) {
+        // Recompute the final counts when returning to the parent conversation.
+        self.needsThreadParentLayoutRefresh = YES;
+        [self.conversationMessageCollectionView.collectionViewLayout invalidateLayout];
+        return;
+    }
+    NSMutableOrderedSet<NSIndexPath *> *indexPaths = [NSMutableOrderedSet orderedSet];
+    for (RCMessageModel *model in models) {
+        NSUInteger item = [self.conversationDataRepository indexOfObjectIdenticalTo:model];
+        if (item != NSNotFound) {
+            [indexPaths addObject:[NSIndexPath indexPathForItem:item inSection:0]];
+        }
+    }
+    // Use the existing anchored item reload, once for the changed parents in this batch.
+    [self reloadMessageReactionAtIndexPaths:indexPaths.array];
+}
+
+- (void)rc_threadMessageReplyDidUpdate:(RCMessage *)reply {
+    if (![RCThreadMessageManager isThreadMessageEnabled] || reply.conversationType != self.conversationType ||
+        ![reply.targetId isEqualToString:self.targetId] ||
+        ![(reply.channelId ?: @"") isEqualToString:(self.channelId ?: @"")] ||
+        (self.isThreadMessageDetail && ![reply.threadInfo.parentId isEqualToString:self.threadParentId])) {
+        return;
+    }
+    [[RCThreadMessageManager sharedManager] scheduleCountForReply:reply];
+}
+
+- (void)rc_threadMessageDataSourceDidUpdate {
+}
+
+- (void)rc_threadMessageResultDidLoad:(RCThreadMessageResult *)result {
+}
+
+- (void)rc_updateThreadParentWithResult:(RCThreadMessageResult *)result {
+}
+
+- (void)rc_threadMessageLoadDidFail:(RCErrorCode)errorCode isInitial:(BOOL)isInitial {
+    if (!isInitial) {
+        // 分页失败后等待下一次拖动，避免同一次滚动重复触发请求。
+        self.isTouchScrolled = NO;
+    }
+}
+
+- (void)rc_reloadThreadMessages {
+    if (self.threadParentId.length <= 0) {
+        return;
+    }
+    [self.conversationDataRepository removeAllObjects];
+    [self.dataSource loadLatestHistoryMessage];
+}
+
+- (Class)rc_registeredMessageCellClassForModel:(RCMessageModel *)model {
+    NSString *objectName = [[model.content class] getObjectName];
+    if (objectName.length == 0) {
+        return Nil;
+    }
+    Class sourceCellClass = model.threadParentStyle ? self.threadSourceConversation.cellMsgDict[objectName] : Nil;
+    Class cellClass = sourceCellClass ?: self.cellMsgDict[objectName];
+    return [cellClass isSubclassOfClass:RCMessageBaseCell.class] ? cellClass : Nil;
+}
+
+- (RCMessageBaseCell *)rc_messageCellForModel:(RCMessageModel *)model width:(CGFloat)width {
+    Class cellClass = [self rc_registeredMessageCellClassForModel:model];
+    if (!cellClass || width <= 0) {
+        return nil;
+    }
+    CGFloat extraHeight = [self.util referenceExtraHeight:cellClass messageModel:model];
+    CGSize size = [cellClass sizeForMessageModel:model
+                          withCollectionViewWidth:width
+                             referenceExtraHeight:extraHeight];
+    RCMessageBaseCell *cell = [[cellClass alloc] initWithFrame:CGRectMake(0, 0, width, size.height)];
+    cell.delegate = self;
+    [cell setDataModel:model];
+    return cell;
 }
 
 #pragma mark - 点击事件
@@ -2238,20 +3772,25 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 //点击cell
+- (BOOL)willTapMessageCell:(RCMessageModel *)model {
+    return NO;
+}
+
 - (void)didTapMessageCell:(RCMessageModel *)model {
     DebugLog(@"%s", __FUNCTION__);
     
-    if([self p_disableTapCell:model]){
+    if ([self willTapMessageCell:model] || [self p_disableTapCell:model]) {
         return;
     }
 
     RCMessageContent *_messageContent = model.content;
 
-    if ([_messageContent isMemberOfClass:[RCImageMessage class]]) {
+    if ([_messageContent isKindOfClass:RCImageV2Message.class] ||
+        [_messageContent isMemberOfClass:[RCImageMessage class]]) {
         [self p_didTapMessageCellForImageMessage:model];
         return;
     }
-    
+
     if ([_messageContent isMemberOfClass:[RCSightMessage class]]) {
         [self p_didTapMessageCellForSightMessage:model];
         return;
@@ -2267,13 +3806,9 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         return;
     }
     
-    if ([_messageContent isMemberOfClass:[RCVoiceMessage class]]) {
+    if ([_messageContent isMemberOfClass:[RCVoiceMessage class]] ||
+        [_messageContent isMemberOfClass:[RCHQVoiceMessage class]]) {
         [self p_didTapMessageCellForVoiceMessage:model];
-        return;
-    }
-    
-    if ([_messageContent isMemberOfClass:[RCHQVoiceMessage class]]) {
-        [self p_didTapMessageCellForHQVoiceMessage:model];
         return;
     }
     
@@ -2283,6 +3818,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
     
     if ([_messageContent isMemberOfClass:[RCTextMessage class]]) {
+        // 线程回复正文不承担“查看话题”入口，只有引用区域点击时才进入线程详情。
         [self p_didTapMessageCellForTextMessage:model];
         return;
     }
@@ -2303,47 +3839,83 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
 }
 
+// 长按语音转文本内容
+- (void)didLongTouchSTTInfo:(RCMessageModel *)model inView:(UIView *)view {
+    [self stt_didLongTouchSTTInfo:model inView:view];
+}
+
+- (NSArray<UIMenuItem *> *)getLongTouchSTTInfoMenuList:(RCMessageModel *)model {
+    return [self stt_getLongTouchSTTInfoMenuList:model];
+}
+
 //长按消息内容
 - (void)didLongTouchMessageCell:(RCMessageModel *)model inView:(UIView *)view {
-    //长按消息需要停止播放语音消息
-    [self.util stopVoiceMessageIfNeed:model];
-
-    self.chatSessionInputBarControl.inputTextView.disableActionMenu = YES;
     self.currentSelectedModel = model;
-    if (![self.chatSessionInputBarControl.inputTextView isFirstResponder]) {
+    
+    RCTextView *inputTextView;
+    if ([self edit_isMessageEditing]) {
+        inputTextView = self.editInputBarControl.editInputContainer.inputTextView;
+    } else {
+        inputTextView = self.chatSessionInputBarControl.inputTextView;
+    }
+    inputTextView.disableActionMenu = YES;
+    if (![inputTextView isFirstResponder]) {
         //聊天界面不为第一响应者时，长按消息，UIMenuController不能正常显示菜单
         // inputTextView 是第一响应者时，不需要再设置 self 为第一响应者，否则会导致键盘收起
         [self becomeFirstResponder];
     }
+    NSArray *menuItems = [self getLongTouchMessageCellMenuList:model];
     CGRect rect = [self.view convertRect:view.frame fromView:view.superview];
-
-    UIMenuController *menu = [UIMenuController sharedMenuController];
-    [menu setMenuItems:[self getLongTouchMessageCellMenuList:model]];
-    if (@available(iOS 13.0, *)) {
-        [menu showMenuFromView:self.view rect:rect];
+    if ([RCKitUtility isTraditionInnerThemes]) {
+        UIMenuController *menu = [UIMenuController sharedMenuController];
+        [menu setMenuItems:menuItems];
+        if (@available(iOS 13.0, *)) {
+            [menu showMenuFromView:self.view rect:rect];
+        } else {
+            [menu setTargetRect:rect inView:self.view];
+            [menu setMenuVisible:YES animated:YES];
+        }
     } else {
-        [menu setTargetRect:rect inView:self.view];
-        [menu setMenuVisible:YES animated:YES];
+        [[RCMenuController sharedMenuController] showMenuFromView:view
+                                                            menuItems:menuItems
+                                                        actionHandler:^(RCMenuItem * _Nonnull menuItem, NSInteger index) {
+            if ([self respondsToSelector:menuItem.action]) {
+                [self performSelector:menuItem.action
+                           withObject:[menuItems objectAtIndex:index]];
+            }
+        }];
     }
 }
 
 - (NSArray<UIMenuItem *> *)getLongTouchMessageCellMenuList:(RCMessageModel *)model {
-    UIMenuItem *copyItem = [[UIMenuItem alloc] initWithTitle:RCLocalizedString(@"Copy")
+    if ([model.content isKindOfClass:RCStreamMessage.class]) {
+        return [self getLongTouchStreamMessageCellMenuList:model];
+    }
+    UIMenuItem *copyItem = [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Copy")
+                                                       image:RCDynamicImage(@"conversation_menu_item_copy_img", @"")
                                                       action:@selector(onCopyMessage:)];
     UIMenuItem *deleteItem =
-        [[UIMenuItem alloc] initWithTitle:RCLocalizedString(@"Delete")
+        [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Delete")
+                                    image:RCDynamicImage(@"conversation_menu_item_delete_img", @"")
                                    action:@selector(onDeleteMessage:)];
 
     UIMenuItem *recallItem =
-        [[UIMenuItem alloc] initWithTitle:RCLocalizedString(@"Recall")
+        [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Recall")
+                                    image:RCDynamicImage(@"conversation_menu_item_recall_img", @"")
                                    action:@selector(onRecallMessage:)];
     UIMenuItem *multiSelectItem =
-        [[UIMenuItem alloc] initWithTitle:RCLocalizedString(@"MessageTapMore")
+        [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"MessageTapMore")
+                                    image:RCDynamicImage(@"conversation_menu_item_multiple_img", @"")
                                    action:@selector(onMultiSelectMessageCell:)];
 
     UIMenuItem *referItem =
-        [[UIMenuItem alloc] initWithTitle:RCLocalizedString(@"Reference")
+        [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Reference")
+                                    image:RCDynamicImage(@"conversation_menu_item_reference_img", @"")
                                    action:@selector(onReferenceMessageCell:)];
+    UIMenuItem *reactionItem =
+        [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"MessageReaction")
+                                    image:RCDynamicImage(@"conversation_menu_item_reaction_img", @"menu_item_reaction")
+                                   action:@selector(onMessageReactionMenuItem:)];
     NSMutableArray *items = @[].mutableCopy;
     if (model.content.destructDuration > 0) {
         [items addObject:deleteItem];
@@ -2355,19 +3927,38 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             [model.content isMemberOfClass:[RCReferenceMessage class]]) {
             [items addObject:copyItem];
         }
+        // 语音转文本
+        UIMenuItem *sttItem = [self stt_menuItemForModel:model];
+        if (sttItem) {
+            [items addObject:sttItem];
+        }
         [items addObject:deleteItem];
         if ([self.util canRecallMessageOfModel:model]) {
             [items addObject:recallItem];
         }
         if ([self.util canReferenceMessage:model]) {
             [items addObject:referItem];
-        }        
+        }
+        UIMenuItem *threadItem = [self threadMessageMenuItemForModel:model];
+        if (threadItem) {
+            [items addObject:threadItem];
+        }
+        if ([self shouldShowMessageReactionMenuForModel:model]) {
+            [items addObject:reactionItem];
+        }
+        if ([model edit_isMessageEditable]) {
+            UIMenuItem *editItem = [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Edit")
+                                                               image:RCDynamicImage(@"conversation_menu_item_edit_img", @"")
+                                                              action:@selector(onEditMessage:)];
+            [items addObject:editItem];
+        }
     }
     
     BOOL translateEnable = [self isTranslationEnable] && !model.isTranslated && [model.content isKindOfClass:[RCTextMessage class]] && !model.translating;
     if (translateEnable) {
         UIMenuItem *transItem =
-        [[UIMenuItem alloc] initWithTitle:RCLocalizedString(@"Translate")
+        [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Translate")
+                                    image:RCDynamicImage(@"conversation_menu_item_translation_img", @"")
                                    action:@selector(onTranslateMessageCell:)];
         [items addObject:transItem];
     }
@@ -2378,11 +3969,626 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     return items.copy;
 }
 
+- (BOOL)hasViewableThreadForModel:(RCMessageModel *)model {
+    if (!model) {
+        return NO;
+    }
+    if (model.parentId.length > 0) {
+        return YES;
+    }
+    return model.isParent && model.threadReplyCount > 0;
+}
+
+- (BOOL)shouldShowThreadMessageMenuItemForModel:(RCMessageModel *)model {
+    if (self.isThreadMessageDetail || self.conversationType == ConversationType_SYSTEM ||
+        ![RCThreadMessageManager canAccessThreadForModel:model] || model.content.destructDuration > 0) {
+        return NO;
+    }
+    if ([model.content isKindOfClass:RCStreamMessage.class] && ![self isStreamMessageCompleteForModel:model]) {
+        return NO;
+    }
+    return [self hasViewableThreadForModel:model] ||
+        (model.threadParentStatus == RCThreadMessageParentStatusNormal &&
+         ![model.content isKindOfClass:RCRecallNotificationMessage.class]);
+}
+
+- (UIMenuItem *)threadMessageMenuItemForModel:(RCMessageModel *)model {
+    if (![self shouldShowThreadMessageMenuItemForModel:model]) {
+        return nil;
+    }
+    NSString *title = [self hasViewableThreadForModel:model] ? RCLocalizedString(@"ViewThread")
+                                                           : RCLocalizedString(@"CreateThread");
+    return [[RCMenuItem alloc] initWithTitle:title
+                                      image:RCDynamicImage(@"conversation_menu_item_thread_img", @"menu_item_thread")
+                                     action:@selector(onThreadMessageMenuItem:)];
+}
+
+- (BOOL)shouldShowMessageReactionMenuForModel:(RCMessageModel *)model {
+    if (!RCKitConfigCenter.message.enableMessageReaction) {
+        return NO;
+    }
+    if (self.conversationType != ConversationType_PRIVATE && self.conversationType != ConversationType_GROUP) {
+        return NO;
+    }
+    if (model.messageUId.length == 0 || model.content.destructDuration > 0) {
+        return NO;
+    }
+    if (![self isMessageReactionSupportedMessage:model]) {
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)isMessageReactionSupportedMessage:(RCMessageModel *)model {
+    NSArray<Class> *supportedClasses = @[
+        RCTextMessage.class, RCRichContentMessage.class, RCImageMessage.class, RCImageV2Message.class,
+        RCGIFMessage.class, RCVoiceMessage.class, RCHQVoiceMessage.class, RCSightMessage.class, RCFileMessage.class,
+        RCReferenceMessage.class, RCCombineMessage.class, RCCombineV2Message.class
+    ];
+    for (Class messageClass in supportedClasses) {
+        if ([model.content isKindOfClass:messageClass]) {
+            return YES;
+        }
+    }
+    Class locationMessageClass = NSClassFromString(@"RCLocationMessage");
+    if (locationMessageClass && [model.content isKindOfClass:locationMessageClass]) {
+        return YES;
+    }
+    return NO;
+}
+
+- (void)onMessageReactionMenuItem:(id)sender {
+    [self showMessageReactionPanelForModel:self.currentSelectedModel];
+}
+
+- (void)showMessageReactionPanelForModel:(RCMessageModel *)model {
+    if (![self shouldShowMessageReactionMenuForModel:model]) {
+        return;
+    }
+    [self resetDefaultBottomBarStatusIfNeeded];
+    NSMutableArray<NSString *> *recentReactionIds = [NSMutableArray array];
+    NSArray<RCMessageReactionUsageInfo *> *usageInfos = [[RCIM sharedRCIM] getFrequentlyUsedMessageReactionsWithCount:RCKitConfigCenter.message.frequentlyUsedReactionDisplayCount];
+    for (RCMessageReactionUsageInfo *info in usageInfos) {
+        if (info.reactionId.length > 0) {
+            [recentReactionIds addObject:info.reactionId];
+        }
+    }
+    [self.messageReactionPanelView dismiss];
+    self.messageReactionPanelView = [[RCMessageReactionPanelView alloc] initWithRecentReactionIds:recentReactionIds];
+    self.messageReactionPanelView.delegate = self;
+    UIView *presentationView = [self messageReactionPresentationView];
+    self.messageReactionPanelView.topLimitInset = [self messageReactionTopLimitInsetInView:presentationView];
+    [self.messageReactionPanelView showInView:presentationView];
+}
+
+#pragma mark - Message Reaction
+
+- (void)rc_preloadMessageReactionPreviewUserInfosForModel:(RCMessageModel *)model {
+    if (!model) {
+        return;
+    }
+    [self rc_preloadMessageReactionPreviewUserInfosForModels:@[ model ]];
+}
+
+- (void)rc_preloadMessageReactionPreviewUserInfosForModels:(NSArray<RCMessageModel *> *)models {
+    if (!RCKitConfigCenter.message.enableMessageReaction || models.count == 0 ||
+        RCKitConfigCenter.message.messageReactionDisplayMode == RCMessageReactionDisplayModeCountOnly) {
+        return;
+    }
+    NSMutableOrderedSet<NSString *> *userIds = [NSMutableOrderedSet orderedSet];
+    for (RCMessageModel *model in models) {
+        NSArray<RCMessageReaction *> *reactions = [model rc_visibleReactions];
+        for (RCMessageReaction *reaction in reactions) {
+            NSArray<NSString *> *previewUserIds = [model rc_previewUserIdsForMessageReaction:reaction
+                                                                                       limit:RCConversationMessageReactionPreviewUserLimit];
+            for (NSString *userId in previewUserIds) {
+                if (userId.length > 0) {
+                    [userIds addObject:userId];
+                }
+            }
+        }
+    }
+    if (userIds.count == 0) {
+        return;
+    }
+
+    NSArray<NSString *> *allUserIds = userIds.array;
+    [[RCUserInfoCacheManager sharedManager] preloadUserInfos:allUserIds];
+    if (self.conversationType == ConversationType_GROUP && self.targetId.length > 0) {
+        [[RCUserInfoCacheManager sharedManager] preloadGroupMembers:allUserIds inGroup:self.targetId];
+    }
+}
+
+- (void)messageReactionPanelView:(RCMessageReactionPanelView *)panelView didSelectReactionId:(NSString *)reactionId {
+    RCMessageModel *model = self.currentSelectedModel;
+    [panelView dismiss];
+    self.messageReactionPanelView = nil;
+    [self performMessageReaction:reactionId forModel:model];
+}
+
+- (void)messageCell:(RCMessageCell *)cell didTapMessageReaction:(RCMessageReaction *)reaction message:(RCMessageModel *)message {
+    if (reaction.reactionId.length == 0 || !message) {
+        return;
+    }
+    [self performMessageReaction:reaction.reactionId forModel:message];
+}
+
+- (void)messageCell:(RCMessageCell *)cell didTapMessageReactionDetail:(RCMessageReaction *)reaction message:(RCMessageModel *)message {
+    [self showMessageReactionDetailForModel:message reaction:reaction];
+}
+
+- (void)performMessageReaction:(NSString *)reactionId forModel:(RCMessageModel *)model {
+    if (reactionId.length == 0 || model.messageUId.length == 0) {
+        return;
+    }
+    if (![self willPerformMessageReactionWithReactionId:reactionId message:model]) {
+        return;
+    }
+    RCUpdateMessageReactionParam *param = [[RCUpdateMessageReactionParam alloc] init];
+    param.messageUId = model.messageUId;
+    param.reactionId = reactionId;
+    BOOL hasReacted = [self currentUserHasReacted:reactionId inModel:model];
+    __weak typeof(self) weakSelf = self;
+    void (^successBlock)(void) = ^{
+        dispatch_main_async_safe(^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!hasReacted) {
+                [[RCMessageReactionManager sharedManager] recordReactionUsage:reactionId];
+            }
+            [strongSelf applyLocalMessageReaction:reactionId
+                                     operationType:(hasReacted ? RCMessageReactionOperationTypeRemoved
+                                                               : RCMessageReactionOperationTypeAdded)
+                                              model:model];
+        });
+    };
+    void (^errorBlock)(RCErrorCode) = ^(RCErrorCode errorCode) {
+        dispatch_main_async_safe(^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            [strongSelf notifyMessageReactionFailure:errorCode model:model reactionId:reactionId];
+        });
+    };
+    if (hasReacted) {
+        [[RCCoreClient sharedCoreClient] removeMessageReaction:param success:successBlock error:errorBlock];
+    } else {
+        [[RCCoreClient sharedCoreClient] addMessageReaction:param success:successBlock error:errorBlock];
+    }
+}
+
+- (BOOL)currentUserHasReacted:(NSString *)reactionId inModel:(RCMessageModel *)model {
+    for (RCMessageReaction *reaction in model.messageReactions) {
+        if ([reaction.reactionId isEqualToString:reactionId]) {
+            return reaction.hasCurrentUserReacted;
+        }
+    }
+    return NO;
+}
+
+- (void)notifyMessageReactionFailure:(RCErrorCode)errorCode model:(RCMessageModel *)model reactionId:(NSString *)reactionId {
+    [self showMessageReactionErrorWithErrorCode:errorCode message:model reactionId:reactionId];
+}
+
+- (BOOL)willPerformMessageReactionWithReactionId:(NSString *)reactionId message:(RCMessageModel *)message {
+    return YES;
+}
+
+- (void)didTapUserInMessageReactionDetail:(RCMessageReactionUser *)user
+                                  message:(RCMessageModel *)message
+                                 reaction:(RCMessageReaction *)reaction {
+}
+
+- (void)presentMessageReactionDetailForMessage:(RCMessageModel *)message
+                                      reaction:(RCMessageReaction *)reaction {
+    NSArray<RCMessageReaction *> *reactions = [message rc_visibleReactions];
+    if (reactions.count == 0) {
+        return;
+    }
+    [self.messageReactionDetailView dismiss];
+    self.messageReactionDetailModel = message;
+    self.messageReactionDetailViewModel = [[RCMessageReactionDetailViewModel alloc] initWithMessageModel:message
+                                                                                                reactions:reactions
+                                                                                        selectedReactionId:reaction.reactionId];
+    self.messageReactionDetailView = [[RCMessageReactionDetailView alloc] initWithReactions:reactions
+                                                                         selectedReactionId:reaction.reactionId];
+    self.messageReactionDetailView.delegate = self;
+    [self bindMessageReactionDetailViewModel:self.messageReactionDetailViewModel
+                                  detailView:self.messageReactionDetailView];
+    UIView *presentationView = [self messageReactionPresentationView];
+    self.messageReactionDetailView.topLimitInset = [self messageReactionTopLimitInsetInView:presentationView];
+    [self.messageReactionDetailView showInView:presentationView];
+    [self.messageReactionDetailViewModel loadInitialUsers];
+}
+
+- (UIView *)messageReactionPresentationView {
+    return self.navigationController.view ?: self.view;
+}
+
+- (CGFloat)messageReactionTopLimitInsetInView:(UIView *)presentationView {
+    CGFloat topLimitInset;
+    if (@available(iOS 11.0, *)) {
+        topLimitInset = presentationView.safeAreaInsets.top;
+        if (presentationView) {
+            CGRect safeAreaFrame = [self.view convertRect:self.view.safeAreaLayoutGuide.layoutFrame
+                                                  toView:presentationView];
+            topLimitInset = MAX(topLimitInset, CGRectGetMinY(safeAreaFrame));
+        }
+    } else {
+        topLimitInset = [RCKitUtility getWindowSafeAreaInsets].top;
+    }
+    UINavigationBar *navigationBar = self.navigationController.navigationBar;
+    if (!presentationView || !navigationBar || !navigationBar.superview ||
+        self.navigationController.navigationBarHidden || navigationBar.hidden) {
+        return topLimitInset;
+    }
+    CGRect navigationBarFrame = [navigationBar.superview convertRect:navigationBar.frame toView:presentationView];
+    return MAX(topLimitInset, CGRectGetMaxY(navigationBarFrame));
+}
+
+- (void)showMessageReactionErrorWithErrorCode:(RCErrorCode)errorCode
+                                      message:(RCMessageModel *)message
+                                   reactionId:(NSString *)reactionId {
+    NSString *errorMessage = [self messageReactionFailureMessage:errorCode];
+    [RCAlertView showAlertController:nil message:errorMessage hiddenAfterDelay:1 inViewController:self];
+}
+
+- (NSString *)messageReactionFailureMessage:(RCErrorCode)errorCode {
+    if (errorCode == RC_MSG_REACTION_LIMIT_REACHED || errorCode == RC_MSG_REACTION_USER_LIMIT_REACHED) {
+        return RCLocalizedString(@"MessageReactionLimitReached");
+    }
+    return RCLocalizedString(@"MessageReactionFailed");
+}
+
+- (void)applyLocalMessageReaction:(NSString *)reactionId operationType:(RCMessageReactionOperationType)operationType model:(RCMessageModel *)model {
+    if (!model) {
+        return;
+    }
+    if (operationType == RCMessageReactionOperationTypeCleared) {
+        if (reactionId.length == 0) {
+            model.messageReactions = @[];
+            model.hasReactions = NO;
+            [self rc_preloadMessageReactionPreviewUserInfosForModel:model];
+            [self reloadMessageReactionForModel:model];
+        } else {
+            NSMutableArray<RCMessageReaction *> *reactions = [NSMutableArray arrayWithArray:model.messageReactions ?: @[]];
+            NSIndexSet *indexes = [reactions indexesOfObjectsPassingTest:^BOOL(RCMessageReaction *reaction, NSUInteger idx, BOOL *stop) {
+                return [reaction.reactionId isEqualToString:reactionId];
+            }];
+            if (indexes.count > 0) {
+                [reactions removeObjectsAtIndexes:indexes];
+            }
+            model.messageReactions = reactions.copy;
+            model.hasReactions = model.messageReactions.count > 0;
+            [self rc_preloadMessageReactionPreviewUserInfosForModel:model];
+            [self reloadMessageReactionForModel:model];
+        }
+        return;
+    }
+    if (reactionId.length == 0) {
+        return;
+    }
+    NSMutableArray<RCMessageReaction *> *reactions = [NSMutableArray arrayWithArray:model.messageReactions ?: @[]];
+    RCMessageReaction *targetReaction = nil;
+    for (RCMessageReaction *reaction in reactions) {
+        if ([reaction.reactionId isEqualToString:reactionId]) {
+            targetReaction = reaction;
+            break;
+        }
+    }
+    if (operationType == RCMessageReactionOperationTypeAdded) {
+        if (!targetReaction) {
+            targetReaction = [[RCMessageReaction alloc] init];
+            targetReaction.messageUId = model.messageUId;
+            targetReaction.reactionId = reactionId;
+            [reactions addObject:targetReaction];
+        }
+        targetReaction.totalCount += targetReaction.hasCurrentUserReacted ? 0 : 1;
+        targetReaction.hasCurrentUserReacted = YES;
+    } else {
+        if (!targetReaction) {
+            return;
+        }
+        targetReaction.totalCount = MAX(targetReaction.totalCount - (targetReaction.hasCurrentUserReacted ? 1 : 0), 0);
+        targetReaction.hasCurrentUserReacted = NO;
+        if (targetReaction.totalCount <= 0) {
+            [reactions removeObject:targetReaction];
+        }
+    }
+    model.messageReactions = reactions.copy;
+    model.hasReactions = model.messageReactions.count > 0;
+    [self rc_preloadMessageReactionPreviewUserInfosForModel:model];
+    [self reloadMessageReactionForModel:model];
+}
+
+- (void)showMessageReactionDetailForModel:(RCMessageModel *)model reaction:(RCMessageReaction *)reaction {
+    if (!model || !reaction) {
+        return;
+    }
+    [self presentMessageReactionDetailForMessage:model reaction:reaction];
+}
+
+- (void)bindMessageReactionDetailViewModel:(RCMessageReactionDetailViewModel *)viewModel
+                                detailView:(RCMessageReactionDetailView *)detailView {
+    if (!viewModel || !detailView) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    viewModel.onUsersChanged = ^(BOOL append) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf.messageReactionDetailViewModel != viewModel || strongSelf.messageReactionDetailView != detailView) {
+            return;
+        }
+        [detailView updateUserItems:viewModel.userItems
+                          totalCount:viewModel.totalCount
+                       nextPageToken:viewModel.nextPageToken
+                       forReactionId:viewModel.selectedReaction.reactionId
+                              append:append];
+    };
+    viewModel.onLoadFailed = ^(RCErrorCode errorCode) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf.messageReactionDetailViewModel != viewModel || strongSelf.messageReactionDetailView != detailView) {
+            return;
+        }
+        [detailView endLoadingUsersForReactionId:viewModel.selectedReaction.reactionId];
+    };
+}
+
+- (void)messageReactionDetailViewDidDismiss:(RCMessageReactionDetailView *)detailView {
+    if (detailView == self.messageReactionDetailView) {
+        [self.messageReactionDetailViewModel invalidate];
+        self.messageReactionDetailViewModel = nil;
+        self.messageReactionDetailView = nil;
+        self.messageReactionDetailModel = nil;
+    }
+}
+
+- (void)messageReactionDetailView:(RCMessageReactionDetailView *)detailView didSelectReaction:(RCMessageReaction *)reaction {
+    [self.messageReactionDetailViewModel selectReaction:reaction];
+}
+
+- (void)messageReactionDetailView:(RCMessageReactionDetailView *)detailView
+ didRequestMoreUsersForReaction:(RCMessageReaction *)reaction
+                    nextPageToken:(NSString *)nextPageToken {
+    [self.messageReactionDetailViewModel loadMoreUsers];
+}
+
+- (void)messageReactionDetailView:(RCMessageReactionDetailView *)detailView
+                        didTapUser:(RCMessageReactionUser *)user
+                          reaction:(RCMessageReaction *)reaction {
+    [self didTapUserInMessageReactionDetail:user message:self.messageReactionDetailModel reaction:reaction];
+}
+
+- (void)updateMessageReactionSummaries:(NSDictionary<NSString *, NSArray<RCMessageReaction *> *> *)reactionsMap {
+    if (reactionsMap.count == 0) {
+        return;
+    }
+    NSMutableArray<NSIndexPath *> *indexPaths = [NSMutableArray array];
+    NSMutableArray<RCMessageModel *> *updatedModels = [NSMutableArray array];
+    [self.conversationDataRepository enumerateObjectsUsingBlock:^(RCMessageModel *model, NSUInteger idx, BOOL *stop) {
+        NSArray<RCMessageReaction *> *reactions = reactionsMap[model.messageUId];
+        if (reactions) {
+            model.messageReactions = reactions;
+            model.hasReactions = reactions.count > 0;
+            model.cellSize = CGSizeZero;
+            [updatedModels addObject:model];
+            [indexPaths addObject:[NSIndexPath indexPathForItem:idx inSection:0]];
+        }
+    }];
+    [self rc_preloadMessageReactionPreviewUserInfosForModels:updatedModels];
+    [self reloadMessageReactionAtIndexPaths:indexPaths shouldFollowLatestMessage:[self.dataSource isAtTheBottomOfTableView]];
+}
+
+- (void)reloadMessageReactionForModel:(RCMessageModel *)model {
+    NSUInteger index = [self.conversationDataRepository indexOfObjectIdenticalTo:model];
+    if (index == NSNotFound) {
+        index = [self.conversationDataRepository indexOfObject:model];
+    }
+    if (index == NSNotFound) {
+        return;
+    }
+    model.cellSize = CGSizeZero;
+    [self reloadMessageReactionAtIndexPaths:@[[NSIndexPath indexPathForItem:index inSection:0]]];
+}
+
+- (void)reloadMessageReactionAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths {
+    [self reloadMessageReactionAtIndexPaths:indexPaths shouldFollowLatestMessage:[self.dataSource isAtTheBottomOfTableView]];
+}
+
+- (void)reloadMessageReactionAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths shouldFollowLatestMessage:(BOOL)shouldFollowLatestMessage {
+    if (indexPaths.count == 0) {
+        return;
+    }
+    dispatch_main_async_safe(^{
+        UICollectionView *collectionView = self.conversationMessageCollectionView;
+        NSInteger itemCount = collectionView.numberOfSections > 0 ? [collectionView numberOfItemsInSection:0] : 0;
+        if (itemCount != self.conversationDataRepository.count) {
+            [collectionView.collectionViewLayout invalidateLayout];
+            return;
+        }
+        NSMutableArray<NSIndexPath *> *validIndexPaths = [NSMutableArray array];
+        for (NSIndexPath *indexPath in indexPaths) {
+            if (indexPath.section == 0 && indexPath.item < itemCount) {
+                [validIndexPaths addObject:indexPath];
+            }
+        }
+        if (validIndexPaths.count == 0) {
+            return;
+        }
+        BOOL isUserInteracting = [self.util rc_isUserInteractingWithMessageReactionCollectionView:collectionView];
+        BOOL shouldKeepAtBottom =
+            !isUserInteracting && (shouldFollowLatestMessage || [self.util rc_shouldKeepAtBottomForMessageReactionReload]);
+        NSIndexPath *anchorIndexPath = nil;
+        CGFloat anchorVisibleOffset = CGFLOAT_MAX;
+        if (!shouldKeepAtBottom) {
+            anchorIndexPath = [self.util rc_messageReactionVisibleAnchorIndexPathInCollectionView:collectionView];
+            anchorVisibleOffset = [self.util rc_messageReactionVisibleOffsetForAnchorIndexPath:anchorIndexPath
+                                                                                 collectionView:collectionView];
+        }
+        [UIView performWithoutAnimation:^{
+            [collectionView.collectionViewLayout invalidateLayout];
+            [collectionView reloadItemsAtIndexPaths:validIndexPaths];
+            if (shouldKeepAtBottom) {
+                [self.util rc_alignMessageReactionCollectionViewToBottomAfterLayout:collectionView];
+            } else {
+                [collectionView layoutIfNeeded];
+                [self.util rc_restoreMessageReactionVisibleOffset:anchorVisibleOffset
+                                                  anchorIndexPath:anchorIndexPath
+                                                   collectionView:collectionView
+                                               allowElasticOffset:isUserInteracting];
+            }
+        }];
+    });
+}
+
+- (void)onMessageReactionChanged:(NSArray<RCMessageReactionEventData *> *)reactions {
+    if (!RCKitConfigCenter.message.enableMessageReaction || reactions.count == 0) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [self.messageReactionEventProcessor enqueueEvents:reactions
+                                       modelsProvider:^NSMutableArray<RCMessageModel *> *_Nullable {
+        return weakSelf.conversationDataRepository;
+    }
+                                     previewUserLimit:RCConversationMessageReactionPreviewUserLimit
+                  trackPreviewUserChangesProvider:^BOOL{
+        return RCKitConfigCenter.message.messageReactionDisplayMode != RCMessageReactionDisplayModeCountOnly;
+    }
+                                           completion:^(RCMessageReactionEventProcessResult *result) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !RCKitConfigCenter.message.enableMessageReaction) {
+            return;
+        }
+        if (result.modelsNeedingUserInfoPreload.count > 0) {
+            [strongSelf rc_preloadMessageReactionPreviewUserInfosForModels:result.modelsNeedingUserInfoPreload];
+        }
+        [strongSelf reloadMessageReactionAtIndexPaths:result.updatedIndexPaths];
+    }];
+}
+
+- (void)applyMessageReactionEvent:(RCMessageReactionEventData *)eventData operationType:(RCMessageReactionOperationType)operationType model:(RCMessageModel *)model {
+    if ([self.messageReactionEventProcessor applyEvent:eventData
+                                         operationType:operationType
+                                                 model:model
+                                      previewUserLimit:RCConversationMessageReactionPreviewUserLimit]) {
+        [self rc_preloadMessageReactionPreviewUserInfosForModel:model];
+        [self reloadMessageReactionForModel:model];
+    }
+}
+
+- (RCMessageReactionEventProcessor *)messageReactionEventProcessor {
+    if (!_messageReactionEventProcessor) {
+        _messageReactionEventProcessor = [[RCMessageReactionEventProcessor alloc] init];
+    }
+    return _messageReactionEventProcessor;
+}
+
+
+
+- (BOOL)isStreamMessageCompleteForModel:(RCMessageModel *)model {
+    return ((RCStreamMessage *)model.content).isSync || [RCStreamUtilities parserStreamSummary:model].isComplete;
+}
+
+- (NSArray<UIMenuItem *> *)getLongTouchStreamMessageCellMenuList:(RCMessageModel *)model {
+    
+    if (![model.content isKindOfClass:RCStreamMessage.class]) {
+        return @[];
+    }
+    NSMutableArray *items = @[].mutableCopy;
+    
+    UIMenuItem *copyItem = [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Copy")
+                                                       image:RCDynamicImage(@"conversation_menu_item_copy_img", @"")
+                                                      action:@selector(onCopyMessage:)];
+    UIMenuItem *deleteItem =
+    [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Delete")
+                                image:RCDynamicImage(@"conversation_menu_item_delete_img", @"")
+                               action:@selector(onDeleteMessage:)];
+    [items addObjectsFromArray:@[copyItem, deleteItem]];
+    
+    if ([self isStreamMessageCompleteForModel:model]) {
+        UIMenuItem *referItem =
+        [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"Reference")
+                                    image:RCDynamicImage(@"conversation_menu_item_reference_img", @"")
+                                   action:@selector(onReferenceMessageCell:)];
+        [items addObject:referItem];
+    }
+    UIMenuItem *threadItem = [self threadMessageMenuItemForModel:model];
+    if (threadItem) {
+        [items addObject:threadItem];
+    }
+    UIMenuItem *multiSelectItem =
+    [[RCMenuItem alloc] initWithTitle:RCLocalizedString(@"MessageTapMore")
+                                image:RCDynamicImage(@"conversation_menu_item_multiple_img", @"")
+                               action:@selector(onMultiSelectMessageCell:)];
+    [items addObject:multiSelectItem];
+    return items;
+}
+
 - (void)didTapUrlInMessageCell:(NSString *)url model:(RCMessageModel *)model {
     [RCKitUtility openURLInSafariViewOrWebView:url base:self];
 }
 
 - (void)didTapReedit:(RCMessageModel *)model {
+    if ([self edit_didTapReedit:model]) {
+        return;
+    }
+    
+    [self insertReeditText:model];
+}
+
+- (void)didTapReferencedContentView:(RCMessageModel *)model {
+    if ([RCThreadMessageManager isThreadMessageEnabled] && !self.isThreadMessageDetail && model.parentId.length > 0) {
+        if ([self willTapMessageCell:model]) {
+            return;
+        }
+        [self openThreadMessageDetailWithParentModel:nil targetReplyModel:model];
+        return;
+    }
+    [self previewReferenceView:model];
+}
+
+- (void)didTapThreadReplyCountView:(RCMessageModel *)model {
+    if (![RCThreadMessageManager shouldShowThreadReplyCountForModel:model]) {
+        return;
+    }
+    [self openThreadMessageDetailWithParentModel:model targetReplyModel:nil];
+}
+
+- (void)messageCell:(RCMessageCell *)cell
+referenceContentView:(RCMessageCellReferenceContentView *)referenceContentView
+   didPerformAction:(NSString *)action
+              extra:(nullable NSDictionary *)extra {
+    [self messageCellReferenceContentView:referenceContentView didPerformAction:action extra:extra];
+}
+
+- (void)didTapPhoneNumberInMessageCell:(NSString *)phoneNumber model:(RCMessageModel *)model {
+    NSString *phoneStr = [phoneNumber stringByReplacingOccurrencesOfString:@" " withString:@""];
+  if (@available(iOS 10.0, *)) {
+        [[UIApplication sharedApplication] openURL:[NSURL URLWithString:phoneStr]
+                                           options:@{}
+                                 completionHandler:^(BOOL success) {
+            
+        }];
+    } else {
+        [[UIApplication sharedApplication] openURL:[NSURL URLWithString:phoneStr]];
+    }
+}
+
+//点击头像
+- (void)didTapCellPortrait:(NSString *)userId {
+}
+
+- (void)didLongPressCellPortrait:(NSString *)userId {
+    if (!self.chatSessionInputBarControl.isMentionedEnabled ||
+        [userId isEqualToString:[RCIM sharedRCIM].currentUserInfo.userId]) {
+        return;
+    }
+    [self addMentionedUserToCurrentInput:[self getSelectingUserInfo:userId]];
+}
+
+- (BOOL)didTapCommonPhrasesButton {
+    return NO;
+}
+
+// 插入撤回消息重新编辑的文本到输入框
+- (void)insertReeditText:(RCMessageModel *)model {
     // 获取被撤回的文本消息的内容
     RCRecallNotificationMessage *recallMessage = (RCRecallNotificationMessage *)model.content;
     NSString *content = recallMessage.recallContent;
@@ -2397,31 +4603,10 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     self.placeholderLabel.hidden = self.chatSessionInputBarControl.inputTextView.text.length > 0;
 }
 
-- (void)didTapReferencedContentView:(RCMessageModel *)model {
-    [self previewReferenceView:model];
-}
-
-- (void)didTapPhoneNumberInMessageCell:(NSString *)phoneNumber model:(RCMessageModel *)model {
-    NSString *phoneStr = [phoneNumber stringByReplacingOccurrencesOfString:@" " withString:@""];
-    [[UIApplication sharedApplication] openURL:[NSURL URLWithString:phoneStr]];
-}
-
-//点击头像
-- (void)didTapCellPortrait:(NSString *)userId {
-}
-
-- (void)didLongPressCellPortrait:(NSString *)userId {
-    if (!self.chatSessionInputBarControl.isMentionedEnabled ||
-        [userId isEqualToString:[RCIM sharedRCIM].currentUserInfo.userId]) {
-        return;
-    }
-
-    [self.chatSessionInputBarControl addMentionedUser:[self getSelectingUserInfo:userId]];
-    [self.chatSessionInputBarControl.inputTextView becomeFirstResponder];
-}
-
-- (BOOL)didTapCommonPhrasesButton {
-    return NO;
+- (void)didTapReceiptStatusView:(RCMessageModel *)model {
+    RCMessageReadDetailViewModel *viewModel = [[RCMessageReadDetailViewModel alloc] initWithMessageModel:model config:nil];
+    RCMessageReadDetailViewController *readReceiptDetailVC = [[RCMessageReadDetailViewController alloc] initWithViewModel:viewModel];
+    [self.navigationController pushViewController:readReceiptDetailVC animated:YES];
 }
 
 #pragma mark 内部点击方法
@@ -2431,11 +4616,72 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
 - (void)tap4ResetDefaultBottomBarStatus:(UIGestureRecognizer *)gestureRecognizer {
     if (gestureRecognizer.state == UIGestureRecognizerStateEnded) {
-        if (self.chatSessionInputBarControl.currentBottomBarStatus != KBottomBarDefaultStatus &&
-            self.chatSessionInputBarControl.currentBottomBarStatus != KBottomBarRecordStatus) {
-            [self.chatSessionInputBarControl resetToDefaultStatus];
-        }
+        [self resetDefaultBottomBarStatusIfNeeded];
     }
+}
+
+- (void)resetDefaultBottomBarStatusIfNeeded {
+    if (self.edit_isMessageEditing) {
+        [self edit_hideEditBottomPanels];
+        return;
+    }
+    if (self.chatSessionInputBarControl.currentBottomBarStatus != KBottomBarDefaultStatus &&
+        self.chatSessionInputBarControl.currentBottomBarStatus != KBottomBarRecordStatus) {
+        [self.chatSessionInputBarControl resetToDefaultStatus];
+    }
+}
+
+- (void)updatePopGestureObservationForContainer:(RCConversationContainerViewController *)container {
+    UINavigationController *navigation = self.navigationController;
+    if (container.currentConversationViewController == self && self.splitViewController.isCollapsed &&
+        navigation.viewControllers.firstObject == self) {
+        navigation = container.conversationListViewController.navigationController;
+    }
+    self.observedPopNavigationController = navigation;
+}
+
+- (void)setObservedPopNavigationController:(UINavigationController *)navigation {
+    UINavigationController *previous = _observedPopNavigationController;
+    if (previous == navigation) {
+        return;
+    }
+    SEL action = @selector(handleInteractivePopGesture:);
+    [previous.interactivePopGestureRecognizer removeTarget:self action:action];
+    [navigation.interactivePopGestureRecognizer addTarget:self action:action];
+#if defined(__IPHONE_26_0)
+    if (@available(iOS 26.0, *)) {
+        [previous.interactiveContentPopGestureRecognizer removeTarget:self action:action];
+        [navigation.interactiveContentPopGestureRecognizer addTarget:self action:action];
+    }
+#endif
+    _observedPopNavigationController = navigation;
+}
+
+- (void)handleInteractivePopGesture:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer.state == UIGestureRecognizerStateBegan) {
+        [self dismissMessageReactionPanelsIfNeeded];
+    }
+}
+
+- (BOOL)dismissMessageReactionPanelsIfNeeded {
+    BOOL didDismiss = NO;
+    if (self.messageReactionPanelView) {
+        [self.messageReactionPanelView dismissAnimated:YES];
+        self.messageReactionPanelView = nil;
+        didDismiss = YES;
+    }
+    if (self.messageReactionDetailView) {
+        RCMessageReactionDetailView *detailView = self.messageReactionDetailView;
+        [detailView dismissAnimated:YES];
+        if (detailView == self.messageReactionDetailView) {
+            [self.messageReactionDetailViewModel invalidate];
+            self.messageReactionDetailViewModel = nil;
+            self.messageReactionDetailView = nil;
+            self.messageReactionDetailModel = nil;
+        }
+        didDismiss = YES;
+    }
+    return didDismiss;
 }
 
 - (void)tapRightTopMsgUnreadButton:(UIButton *)sender {
@@ -2472,6 +4718,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             [self.conversationDataRepository addObject:model];
             NSIndexPath *targetIndex = [NSIndexPath indexPathForItem:self.conversationDataRepository.count - 1 inSection:0];
             [self.conversationMessageCollectionView moveItemAtIndexPath:indexPath toIndexPath:targetIndex];
+            [self scrollToBottomAnimated:NO];
         }
         [self resendMessageWithModel:model];
     }
@@ -2484,13 +4731,21 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         RCKitConfigCenter.message.enableTypingStatus) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (userTypingStatusList == nil || userTypingStatusList.count == 0) {
-                self.navigationItem.title = self.navigationTitle;
+                // 恢复标题
+                [self updateNavigationTitle:self.navigationTitle];
             } else {
+                self.navigationTitle = [self currentNavigationTitle];
+                // 显示输入状态
                 RCUserTypingStatus *typingStatus = (RCUserTypingStatus *)userTypingStatusList[0];
+                NSString *statusText = nil;
                 if ([typingStatus.contentType isEqualToString:[RCTextMessage getObjectName]]) {
-                    self.navigationItem.title = RCLocalizedString(@"typing");
-                } else if ([typingStatus.contentType isEqualToString:[RCVoiceMessage getObjectName]]) {
-                    self.navigationItem.title = RCLocalizedString(@"Speaking");
+                    statusText = RCLocalizedString(@"typing");
+                } else if ([typingStatus.contentType isEqualToString:[RCVoiceMessage getObjectName]]||[typingStatus.contentType isEqualToString:[RCHQVoiceMessage getObjectName]]) {
+                    statusText = RCLocalizedString(@"Speaking");
+                }
+                
+                if (statusText) {
+                    [self updateNavigationTitle:statusText];
                 }
             }
         });
@@ -2498,6 +4753,12 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (void)leftBarButtonItemPressed:(id)sender {
+    RCConversationContainerViewController *container =
+        [RCConversationContainerViewController containerForViewController:self];
+    if (container.currentConversationViewController == self) {
+        [container closeConversationAnimated:YES];
+        return;
+    }
     [self quitConversationViewAndClear];
     if (self.navigationController && [self.navigationController.viewControllers.lastObject isEqual:self]) {
         [self.navigationController popViewControllerAnimated:YES];
@@ -2551,6 +4812,9 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (void)updateConversationMessageCollectionView {
+    if ([self edit_updateConversationMessageCollectionView]) {
+        return;
+    }
     [self updateNavigationBarItem];
     if ([RCMessageSelectionUtility sharedManager].multiSelect) {
         if (self.chatSessionInputBarControl.currentBottomBarStatus != KBottomBarRecordStatus) {
@@ -2658,15 +4922,27 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self.util sendMessageStatusNotification:CONVERSATION_CELL_STATUS_SEND_PROGRESS messageId:messageId progress:progress];
 }
 
-- (void)updateForMessageSendSuccess:(RCMessage *)message {
-    long messageId = message.messageId;
-    RCMessageContent *content = message.content;
+- (void)updateForMessageSendSuccess:(RCMessage *)sentMessage {
+    long messageId = sentMessage.messageId;
+    RCMessageContent *content = sentMessage.content;
     DebugLog(@"message<%ld> send succeeded ", messageId);
     [self.csUtil startNotSendMessageAlertTimer];
 
     dispatch_async(dispatch_get_main_queue(), ^{
         RCMessage *message = [[RCCoreClient sharedCoreClient] getMessage:messageId];
-        for (RCMessageModel *model in self.conversationDataRepository) {
+        RCMessage *reply = sentMessage.threadInfo.parentId.length > 0 ? sentMessage : message;
+        if ([RCThreadMessageManager isThreadMessageEnabled] && reply.threadInfo.parentId.length > 0) {
+            [self rc_threadMessageReplyDidUpdate:reply];
+        }
+        if ([message.content isKindOfClass:[RCReferenceMessage class]]) {
+            RCReferenceMessage *refMessage = (RCReferenceMessage *)message.content;
+            RCMessageModel *uiMessageModel = [self.util modelByMessageUId:refMessage.referMsgUid];
+            if (uiMessageModel && uiMessageModel.hasChanged) {
+                refMessage.referMsgStatus = RCReferenceMessageStatusModified;
+            }
+        }
+        NSArray *conversationDataRepository = self.conversationDataRepository.copy;
+        for (RCMessageModel *model in conversationDataRepository) {
             if (model.messageId == messageId) {
                 model.sentStatus = SentStatus_SENT;
                 if (model.messageId > 0) {
@@ -2693,7 +4969,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             }
         }
         [self.util sendMessageStatusNotification:CONVERSATION_CELL_STATUS_SEND_SUCCESS messageId:messageId progress:0];
-        if (messageId == self.dataSource.showUnreadViewMessageId) {
+        if (messageId == self.dataSource.showUnreadViewMessageId && ![self isSupportReadReceiptV5]) {
             [self updateLastMessageReadReceiptStatus:messageId content:content];
         }
     });
@@ -2701,15 +4977,30 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [self didSendMessage:0 content:content];
 #pragma clang diagnostic pop
-    [self didSendMessageModel:0 model:[RCMessageModel modelWithMessage:message]];
+    [self didSendMessageModel:0 model:[RCMessageModel modelWithMessage:sentMessage]];
 
-    if ([content isKindOfClass:[RCImageMessage class]]) {
-        RCImageMessage *imageMessage = (RCImageMessage *)content;
-        if (self.enableSaveNewPhotoToLocalSystem && self.isTakeNewPhoto) {
-            UIImage *image = [UIImage imageWithContentsOfFile:imageMessage.localPath];
-            imageMessage = [RCImageMessage messageWithImage:image];
-            [self saveNewPhotoToLocalSystemAfterSendingSuccess:imageMessage.originalImage];
+    [self notifyNewPhotoSaveForContent:content];
+}
+
+- (void)notifyNewPhotoSaveForContent:(RCMessageContent *)content {
+    if (!self.enableSaveNewPhotoToLocalSystem || !self.isTakeNewPhoto) {
+        return;
+    }
+
+    UIImage *image = nil;
+    if ([content isKindOfClass:[RCImageV2Message class]]) {
+        RCImageInfo *largeImage = [RCImageV2Display imageOfType:RCImageTypeLarge
+                                                     content:(RCImageV2Message *)content];
+        if (largeImage.localPath.length) {
+            image = [UIImage imageWithContentsOfFile:largeImage.localPath];
         }
+    } else if ([content isKindOfClass:[RCImageMessage class]]) {
+        RCImageMessage *imageMessage = (RCImageMessage *)content;
+        image = [UIImage imageWithContentsOfFile:imageMessage.localPath];
+    }
+
+    if (image) {
+        [self saveNewPhotoToLocalSystemAfterSendingSuccess:image];
     }
 }
 
@@ -2845,6 +5136,71 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 #pragma mark - download
+- (id)thumbnailKeyForModel:(RCMessageModel *)model {
+    return model.messageId > 0 ? @(model.messageId) : [NSValue valueWithNonretainedObject:model];
+}
+
+- (void)downloadImageV2ThumbnailForModel:(RCMessageModel *)model {
+    id key = [self thumbnailKeyForModel:model];
+    if ([self.downloadingThumbnailKeys containsObject:key]) {
+        return;
+    }
+    RCMessage *message = [RCImageV2Display messageForModel:model];
+    if (![message.content isKindOfClass:RCImageV2Message.class]) {
+        return;
+    }
+    if (!self.downloadingThumbnailKeys) {
+        self.downloadingThumbnailKeys = [NSMutableSet set];
+    }
+    [self.downloadingThumbnailKeys addObject:key];
+    [self updateThumbnailForModel:model content:nil];
+    RCImageV2DownloadOption *option = [RCImageV2DownloadOption defaultOption];
+    option.imageType = RCImageTypeSmall;
+    __weak typeof(self) weakSelf = self;
+    [[RCCoreClient sharedCoreClient] downloadMediaMessage:message
+        option:option
+        progressBlock:nil
+        successBlock:^(RCMessage *downloadedMessage) {
+            __strong typeof(weakSelf) self = weakSelf;
+            [self.downloadingThumbnailKeys removeObject:key];
+            [self updateThumbnailForModel:model content:downloadedMessage.content];
+        }
+        errorBlock:^(RCErrorCode code) {
+            __strong typeof(weakSelf) self = weakSelf;
+            [self.downloadingThumbnailKeys removeObject:key];
+            [self updateThumbnailForModel:model content:nil];
+        }
+        cancelBlock:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self.downloadingThumbnailKeys removeObject:key];
+            [self updateThumbnailForModel:model content:nil];
+        }];
+}
+
+- (void)updateThumbnailForModel:(RCMessageModel *)downloadModel content:(RCMessageContent *)content {
+    for (RCMessageModel *model in self.conversationDataRepository) {
+        if (![[self thumbnailKeyForModel:model] isEqual:[self thumbnailKeyForModel:downloadModel]] ||
+            ![model.content isKindOfClass:RCImageV2Message.class]) {
+            continue;
+        }
+        if (content) {
+            model.content = content;
+        }
+        NSUInteger index = [self.conversationDataRepository indexOfObjectIdenticalTo:model];
+        if (index == NSNotFound) {
+            return;
+        }
+        NSIndexPath *indexPath = [NSIndexPath indexPathForItem:index inSection:0];
+        RCImageMessageCell *cell = (RCImageMessageCell *)[self.conversationMessageCollectionView
+            cellForItemAtIndexPath:indexPath];
+        if ([cell isKindOfClass:RCImageMessageCell.class] && cell.model == model) {
+            [cell setDataModel:model];
+            cell.thumbnailLoading = [self.downloadingThumbnailKeys containsObject:[self thumbnailKeyForModel:model]];
+        }
+        return;
+    }
+}
+
 - (void)updateDownloadStatus:(NSNotification *)noti {
     RCHQVoiceMsgDownloadInfo *info = noti.object;
     RCMessageModel *model;
@@ -2925,6 +5281,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             [self deleteMessage:delModel memoryOnly:YES];
             UIMenuController *menu = [UIMenuController sharedMenuController];
             menu.menuVisible = NO;
+            [[RCMenuController sharedMenuController] hideMenuAnimated:NO];
         }
         //钩子
         [self messageDestructing:notification];
@@ -2953,13 +5310,13 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
                                  cellArray:titleArray
                                cancelTitle:RCLocalizedString(@"Cancel")
                              selectedBlock:^(NSInteger index) {
-        NSArray *selectedMessage = [NSArray arrayWithArray:self.selectedMessages];
         if (index == 0) {
             if ([RCCombineMessageUtility allSelectedOneByOneForwordMessagesAreLegal:self.selectedMessages]) {
                 //逐条转发
                 [self forwardMessage:0
                            completed:^(NSArray<RCConversation *> *conversationList) {
-                    if (conversationList) {
+                    NSArray *selectedMessage = [NSArray arrayWithArray:self.selectedMessages];
+                    if (conversationList && selectedMessage.count > 0) {
                         [[RCForwardManager sharedInstance] doForwardMessageList:selectedMessage
                                                                conversationList:conversationList
                                                                       isCombine:NO
@@ -2977,7 +5334,8 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             if ([RCCombineMessageUtility allSelectedCombineForwordMessagesAreLegal:self.selectedMessages]) {
                 [self forwardMessage:1
                            completed:^(NSArray<RCConversation *> *conversationList) {
-                    if (conversationList) {
+                    NSArray *selectedMessage = [NSArray arrayWithArray:self.selectedMessages];
+                    if (conversationList && selectedMessage.count > 0) {
                         [[RCForwardManager sharedInstance] doForwardMessageList:selectedMessage
                                                                conversationList:conversationList
                                                                       isCombine:YES
@@ -3013,7 +5371,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
          finishedWith:(NSInteger)code {
     Class cls = NSClassFromString(@"RCTranslation");
     if (cls) {
-        RCMessageModel *model = [self.util modelByMessageID:translation.messageId];
+        RCMessageModel *model = [self translationModelForMessageID:translation.messageId];
         if (!model) {
             return;
         }
@@ -3060,6 +5418,11 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 #pragma mark - dark
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
+    if (@available(iOS 13.0, *)) {
+        if (![self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+            return;
+        }
+    }
     [self fitDarkMode];
 }
 
@@ -3069,29 +5432,99 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
     if (@available(iOS 13.0, *)) {
         if (self.unReadButton) {
-            [self.unReadButton setBackgroundImage:RCResourceImage(@"up") forState:UIControlStateNormal];
+            [self.unReadButton setBackgroundImage:RCDynamicImage(@"conversation_unread_button_bg_img", @"up") forState:UIControlStateNormal];
         }
         if (self.unReadMentionedButton) {
-            [self.unReadMentionedButton setBackgroundImage:RCResourceImage(@"up") forState:UIControlStateNormal];
+            [self.unReadMentionedButton setBackgroundImage:RCDynamicImage(@"conversation_unread_button_bg_img", @"up") forState:UIControlStateNormal];
         }
         [self.conversationMessageCollectionView reloadData];
     }
 }
 
 #pragma mark - Reference
+- (RCReferenceInputBarView *)currentReferenceInputBarView {
+    return self.activeReferenceInputBarView;
+}
+
+- (RCMessageModel *)rc_threadReplyQuoteParentModel {
+    return [self.util modelByMessageUId:self.threadParentId];
+}
+
+- (RCMessageModel *)currentReferenceInputBarMessageModel {
+    return self.activeReferenceInputBarView.messageModel;
+}
+
+- (CGSize)validReferenceInputBarViewSizeForView:(RCReferenceInputBarView *)referenceView
+                                       maxWidth:(CGFloat)maxWidth {
+    if (!referenceView || maxWidth <= 0) {
+        return CGSizeZero;
+    }
+
+    CGSize boundsSize = referenceView.bounds.size;
+    if (boundsSize.height > 0) {
+        CGFloat width = boundsSize.width > 0 ? MIN(boundsSize.width, maxWidth) : maxWidth;
+        return CGSizeMake(width, boundsSize.height);
+    }
+
+    CGSize fittingSize = [referenceView sizeThatFits:CGSizeMake(maxWidth, CGFLOAT_MAX)];
+    if (fittingSize.height <= 0) {
+        return CGSizeZero;
+    }
+
+    CGFloat width = fittingSize.width > 0 ? MIN(fittingSize.width, maxWidth) : maxWidth;
+    return CGSizeMake(width, fittingSize.height);
+}
+
+- (void)showReferenceInputBarView:(RCReferenceInputBarView *)referenceView size:(CGSize)size {
+    referenceView.frame = CGRectMake(CGRectGetMinX(self.chatSessionInputBarControl.frame), CGRectGetMaxY(self.view.bounds),
+                                     MIN(size.width, CGRectGetWidth(self.chatSessionInputBarControl.bounds)), size.height);
+    [self.view addSubview:referenceView];
+    self.activeReferenceInputBarView = referenceView;
+    [referenceView setOffsetY:CGRectGetMinY(self.chatSessionInputBarControl.frame) - CGRectGetHeight(referenceView.frame)];
+}
+
 - (void)onReferenceMessageCell:(id)sender {
+    if ([self edit_onReferenceMessageCell:sender])  {
+        return;
+    }
+    // 进入普通输入引用消息模式
+    [self onReferenceMessageCellAndEditing:YES];
+}
+
+- (void)onReferenceMessageCellAndEditing:(BOOL)editing {
+    [self p_showReferenceInputBarForModel:self.currentSelectedModel editing:editing];
+}
+
+- (void)p_showReferenceInputBarForModel:(RCMessageModel *)messageModel editing:(BOOL)editing {
     [self removeReferencingView];
-    self.referencingView = [[RCReferencingView alloc] initWithModel:self.currentSelectedModel inView:self.view];
-    self.referencingView.delegate = self;
-    [self.view addSubview:self.referencingView];
-    [self.referencingView
-        setOffsetY:CGRectGetMinY(self.chatSessionInputBarControl.frame) - self.referencingView.frame.size.height];
-    [self.chatSessionInputBarControl.inputTextView becomeFirstResponder];
+    CGFloat maxWidth = MAX(CGRectGetWidth(self.chatSessionInputBarControl.bounds), 0);
+    RCReferenceInputBarView *customView =
+        maxWidth > 0 ? [self referenceInputBarViewForMessageModel:messageModel] : nil;
+    BOOL didShowCustomView = NO;
+    if (customView) {
+        [customView setReferencedMessageModel:messageModel];
+        CGSize customSize = [self validReferenceInputBarViewSizeForView:customView maxWidth:maxWidth];
+        if (!CGSizeEqualToSize(customSize, CGSizeZero)) {
+            self.referencingView = nil;
+            [self showReferenceInputBarView:customView size:customSize];
+            didShowCustomView = YES;
+        }
+    }
+    if (!didShowCustomView) {
+        RCReferencingView *referencingView = [[RCReferencingView alloc] initWithModel:messageModel inView:self.view];
+        referencingView.delegate = self;
+        self.referencingView = referencingView;
+        [self showReferenceInputBarView:referencingView size:referencingView.frame.size];
+    }
+    if (editing) {
+        [self.chatSessionInputBarControl.inputTextView becomeFirstResponder];
+    }
     [self updateReferenceViewFrame];
 }
 
 #pragma mark RCReferencingViewDelegate
 - (void)dismissReferencingView:(RCReferencingView *)referencingView {
+    RCThreadScrollLog(self.dataSource, @"quote.dismiss");
     [self removeReferencingView];
     __block CGRect messageCollectionView = self.conversationMessageCollectionView.frame;
     [UIView animateWithDuration:0.25
@@ -3132,13 +5565,58 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (void)previewReferenceView:(RCMessageModel *)messageModel {
+    if ([self disableReferencedPreview:messageModel]) {
+        return;
+    }
+
+    if ([RCReferencedContentView shouldShowQuoteCardForMessageModel:messageModel]) {
+        NSString *messageUId = [[RCReferencedContentView referenceMessageUIdForMessageModel:messageModel] copy];
+        [[RCCoreClient sharedCoreClient] getMessageByUId:messageUId completion:^(RCMessage * _Nullable message) {
+            // 与 v1 保持一致：消息不存在、已删除或已撤回时，引用卡片已展示对应状态文案，
+            // 点击不做任何跳转（同 disableReferencedPreview 的行为）
+            if (!message || message.messageId == 0 ||
+                [message.content isKindOfClass:[RCRecallNotificationMessage class]]) {
+                return;
+            }
+            RCMessageModel *referenceModel = [RCMessageModel modelWithMessage:message];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self p_previewReferenceContentWithModel:referenceModel];
+            });
+        }];
+        return;
+    }
+    [self p_previewReferenceContentWithModel:messageModel];
+}
+
+- (void)p_previewReferenceContentWithModel:(RCMessageModel *)messageModel {
     RCMessageContent *msgContent = messageModel.content;
     if ([messageModel.content isKindOfClass:[RCReferenceMessage class]]) {
         RCReferenceMessage *refer = (RCReferenceMessage *)messageModel.content;
         msgContent = refer.referMsg;
     }
+    if (messageModel.content.destructDuration > 0 || msgContent.destructDuration > 0) {
+        return;
+    }
 
-    if ([msgContent isKindOfClass:[RCImageMessage class]]) {
+    if ([msgContent isKindOfClass:RCImageV2Message.class]) {
+        if ([messageModel.content isKindOfClass:RCReferenceMessage.class]) {
+            NSString *messageUId = ((RCReferenceMessage *)messageModel.content).referMsgUid;
+            if (messageUId.length == 0) {
+                return;
+            }
+            [[RCCoreClient sharedCoreClient] getMessageByUId:messageUId completion:^(RCMessage * _Nullable message) {
+                if (message.messageId <= 0 || ![message.content isKindOfClass:RCImageV2Message.class]) {
+                    return;
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self presentImagePreviewController:[RCMessageModel modelWithMessage:message]
+                              onlyPreviewCurrentMessage:YES];
+                });
+            }];
+        } else {
+            [self presentImagePreviewController:messageModel onlyPreviewCurrentMessage:YES];
+        }
+    } else if ([msgContent isKindOfClass:[RCImageMessage class]]) {
         RCMessage *referencedMsg = [[RCMessage alloc] initWithType:self.conversationType
                                                           targetId:self.targetId
                                                          direction:MessageDirection_SEND
@@ -3155,34 +5633,62 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         } else if (richMsg.imageURL.length > 0) {
             [RCKitUtility openURLInSafariViewOrWebView:richMsg.imageURL base:self];
         }
-    }else if ([msgContent isKindOfClass:[RCTextMessage class]] || [msgContent isKindOfClass:[RCReferenceMessage class]]){
+    } else if ([msgContent isKindOfClass:[RCTextMessage class]] ||
+               [msgContent isKindOfClass:[RCReferenceMessage class]]) {
         if ([self.chatSessionInputBarControl.inputTextView isFirstResponder]) {
             [self.chatSessionInputBarControl.inputTextView resignFirstResponder];
         }
-        [RCTextPreviewView showText:[RCKitUtility formatMessage:msgContent targetId:self.targetId conversationType:self.conversationType isAllMessage:YES] messageId:messageModel.messageId  delegate:self];
+        BOOL isEdited = NO;
+        if ([messageModel.content isKindOfClass:[RCReferenceMessage class]]) {
+            isEdited = ((RCReferenceMessage *)messageModel.content).referMsgStatus == RCReferenceMessageStatusModified;
+        }
+        NSString *showText = [RCKitUtility formatMessage:msgContent targetId:self.targetId conversationType:self.conversationType isAllMessage:YES];
+        [RCTextPreviewView edit_showText:showText messageId:messageModel.messageId edited:isEdited delegate:self];
+    } else if ([msgContent isKindOfClass:[RCStreamMessage class]]) {
+        if ([self.chatSessionInputBarControl.inputTextView isFirstResponder]) {
+            [self.chatSessionInputBarControl.inputTextView resignFirstResponder];
+        }
+        RCStreamMessage *stream = (RCStreamMessage *)msgContent;
+        [RCTextPreviewView showText:stream.content messageId:messageModel.messageId  delegate:self];
     }
 }
 
 - (BOOL)updateReferenceViewFrame {
-    if (self.referencingView) {
+    RCReferenceInputBarView *referenceView = self.activeReferenceInputBarView;
+    if (referenceView) {
         UIButton *recordBtn = (UIButton *)self.chatSessionInputBarControl.recordButton;
         UIButton *emojiBtn = (UIButton *)self.chatSessionInputBarControl.emojiButton;
         UIButton *additionalBtn = (UIButton *)self.chatSessionInputBarControl.additionalButton;
-        //文本输入或者表情输入状态下，才可以发送引用消息
-        if ((recordBtn.hidden || emojiBtn.state == UIControlStateHighlighted) &&
-            additionalBtn.state == UIControlStateNormal) {
-            [self.referencingView setOffsetY:CGRectGetMinY(self.chatSessionInputBarControl.frame) -
-                                             self.referencingView.frame.size.height];
+        BOOL shouldKeepReferencingView = RCKitConfigCenter.message.enableQuoteV2;
+        if (!shouldKeepReferencingView) {
+            // V1 仅支持文本引用，切换到语音/扩展面板后保持原有清空行为。
+            shouldKeepReferencingView =
+                (recordBtn.hidden || emojiBtn.state == UIControlStateHighlighted) &&
+                additionalBtn.state == UIControlStateNormal;
+        }
+        if (shouldKeepReferencingView) {
+            CGRect referenceFrame = referenceView.frame;
+            referenceFrame.origin.x = CGRectGetMinX(self.chatSessionInputBarControl.frame);
+            CGFloat availableWidth = CGRectGetWidth(self.chatSessionInputBarControl.bounds);
+            referenceFrame.size.width = referenceView == self.referencingView ? availableWidth : MIN(referenceFrame.size.width, availableWidth);
+            referenceView.frame = referenceFrame;
+            [referenceView setOffsetY:CGRectGetMinY(self.chatSessionInputBarControl.frame) -
+                                       referenceView.frame.size.height];
 
+            BOOL followThreadBottom = self.isThreadMessageDetail && [self shouldFollowBottomOnInputBarChange];
+            RCThreadScrollLog(self.dataSource, @"quote.before top=%.2f follow=%d layout=%d",
+                              CGRectGetMinY(referenceView.frame), followThreadBottom, self.applyingConversationSizeLayout);
             __block CGRect messageCollectionView = self.conversationMessageCollectionView.frame;
             [UIView
                 animateWithDuration:0.25
                          animations:^{
                              messageCollectionView.size.height =
-                                 CGRectGetMinY(self.referencingView.frame) - messageCollectionView.origin.y;
+                                 CGRectGetMinY(referenceView.frame) - messageCollectionView.origin.y;
                              self.conversationMessageCollectionView.frame = messageCollectionView;
-                             if (self.conversationMessageCollectionView.contentSize.height >
-                                 messageCollectionView.size.height) {
+                             if (followThreadBottom) {
+                                 [self scrollToBottomAnimated:NO];
+                             } else if (!self.isThreadMessageDetail &&
+                                        self.conversationMessageCollectionView.contentSize.height > messageCollectionView.size.height) {
                                  [self.conversationMessageCollectionView
                                      setContentOffset:CGPointMake(
                                                           0, self.conversationMessageCollectionView.contentSize.height -
@@ -3193,6 +5699,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
                                  [self updateUnreadMsgCountLabel];
                              }
                          }];
+            RCThreadScrollLog(self.dataSource, @"quote.after");
             return YES;
         } else {
             [self removeReferencingView];
@@ -3202,13 +5709,65 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (BOOL)sendReferenceMessage:(NSString *)content {
-    if (self.referencingView.referModel) {
+    RCReferenceInputBarView *referenceView = self.activeReferenceInputBarView;
+    RCMessageModel *referModel = referenceView.messageModel;
+    if (referModel) {
+        if (RCKitConfigCenter.message.enableQuoteV2) {
+            if (self.isThreadMessageDetail) {
+                // 线程详情的引用对象已经在输入条内，随常规发送一起填写；不要求它出现在普通会话本地历史中。
+                return NO;
+            }
+            NSString *messageUId = [referModel.messageUId copy];
+            NSString *targetId = [self.targetId copy];
+            NSString *channelId = [self.channelId copy];
+            NSString *textContent = [content copy] ?: @"";
+            RCMentionedInfo *mentionedInfo = self.chatSessionInputBarControl.mentionedInfo;
+            __weak typeof(self) weakSelf = self;
+            __block BOOL didSend = NO;
+            [[RCChannelClient sharedChannelManager] getBatchLocalMessages:self.conversationType
+                                                                  targetId:targetId
+                                                                 channelId:channelId
+                                                               messageUIDs:@[ messageUId ?: @"" ]
+                                                                   success:^(NSArray<RCMessage *> *messages,
+                                                                             NSArray<NSString *> *mismatch) {
+                dispatch_main_async_safe(^{
+                    __strong typeof(weakSelf) strongSelf = weakSelf;
+                    if (!strongSelf || didSend) {
+                        return;
+                    }
+                    if (referenceView != strongSelf.activeReferenceInputBarView ||
+                        ![strongSelf.activeReferenceInputBarView.messageModel.messageUId isEqualToString:messageUId]) {
+                        return;
+                    }
+                    RCMessage *quotedMessage = nil;
+                    for (RCMessage *message in messages) {
+                        if ([message.messageUId isEqualToString:messageUId]) {
+                            quotedMessage = message;
+                            break;
+                        }
+                    }
+                    if (quotedMessage.messageId <= 0 || !quotedMessage.content) {
+                        return;
+                    }
+                    didSend = YES;
+                    RCTextMessage *messageContent = [RCTextMessage messageWithContent:textContent];
+                    messageContent.mentionedInfo = mentionedInfo;
+                    [strongSelf sendMessage:messageContent pushContent:nil];
+                    // 与 v1 保持一致，显式 dismiss 引用视图，不依赖 applyQuoteInfoIfActiveToMessage 内的异步 dismiss
+                    [strongSelf dismissReferencingView:strongSelf.referencingView];
+                });
+            } error:nil];
+            return YES;
+        }
         RCReferenceMessage *reference = [[RCReferenceMessage alloc] init];
         reference.content = content;
-        reference.referMsg = self.referencingView.referModel.content;
-        reference.referMsgUserId = self.referencingView.referModel.senderUserId;
+        reference.referMsg = referModel.content;
+        reference.referMsgUserId = referModel.senderUserId;
         reference.mentionedInfo = self.chatSessionInputBarControl.mentionedInfo;
-        reference.referMsgUid = self.referencingView.referModel.messageUId;
+        reference.referMsgUid = referModel.messageUId;
+        if (referModel.hasChanged) {
+            [reference setValue:@(RCReferenceMessageStatusModified) forKey:@"referMsgStatus"];
+        }
         [self sendMessage:reference pushContent:nil];
         [self dismissReferencingView:self.referencingView];
         return YES;
@@ -3217,11 +5776,16 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (void)removeReferencingView {
-    if (self.referencingView) {
-        [self.referencingView removeFromSuperview];
-        self.referencingView = nil;
-        [self updateUnreadMsgCountLabelFrame];
+    RCReferenceInputBarView *referenceView = self.activeReferenceInputBarView;
+    if (referenceView) {
+        [referenceView removeFromSuperview];
+        self.activeReferenceInputBarView = nil;
     }
+    if (self.referencingView && self.referencingView != referenceView) {
+        [self.referencingView removeFromSuperview];
+    }
+    self.referencingView = nil;
+    [self updateUnreadMsgCountLabelFrame];
 }
 
 #pragma mark - Config
@@ -3236,6 +5800,47 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
 - (void)setLocatedMessageSentTime:(long long)locatedMessageSentTime {
     _locatedMessageSentTime = locatedMessageSentTime;
+}
+
+- (BOOL)rc_isThreadMessageLocationProtected {
+    return self.isThreadMessageDetail &&
+        (self.threadMessageLocationCompleted || self.threadLocatedMessageUId.length > 0);
+}
+
+- (BOOL)rc_scrollToThreadLocatedMessageIfLoaded {
+    if (!self.isThreadMessageDetail || self.threadLocatedMessageUId.length <= 0 ||
+        self.conversationDataRepository.count <= 0) {
+        return NO;
+    }
+    [self.conversationMessageCollectionView layoutIfNeeded];
+    for (NSUInteger index = 0; index < self.conversationDataRepository.count; index++) {
+        RCMessageModel *model = self.conversationDataRepository[index];
+        if (![model.messageUId isEqualToString:self.threadLocatedMessageUId]) {
+            continue;
+        }
+        NSIndexPath *indexPath = [NSIndexPath indexPathForItem:index inSection:0];
+        [self.conversationMessageCollectionView scrollToItemAtIndexPath:indexPath
+                                                       atScrollPosition:UICollectionViewScrollPositionTop
+                                                               animated:NO];
+        self.threadLocatedMessageUId = nil;
+        self.locatedMessageSentTime = 0;
+        self.threadMessageLocationCompleted = YES;
+        if (!self.threadShouldScrollToBottomAfterSend) {
+            self.threadShouldFollowNewIncomingMessages = NO;
+        }
+        return YES;
+    }
+    return NO;
+}
+
+- (void)rc_failThreadMessageLocation {
+    if (!self.isThreadMessageDetail) {
+        return;
+    }
+    self.threadLocatedMessageUId = nil;
+    self.locatedMessageSentTime = 0;
+    self.threadMessageLocationCompleted = YES;
+    self.threadShouldFollowNewIncomingMessages = YES;
 }
 
 - (void)setDefaultLocalHistoryMessageCount:(int)count {
@@ -3289,65 +5894,56 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 }
 
 - (void)playNextVoiceMesage:(NSNumber *)msgId {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        long messageId = [msgId longValue];
-        RCMessageModel *rcMsg;
-        int index = 0;
-        long long currentVoiceSentTime = 0;
-        for (int i = 0; i < self.conversationDataRepository.count; i++) {
-            rcMsg = [self.conversationDataRepository objectAtIndex:i];
-            // 先找到当前音频
-            if(currentVoiceSentTime == 0){
-                if(messageId == rcMsg.messageId) {
-                    currentVoiceSentTime = rcMsg.sentTime; // 记录发送时间
-                }
-                continue;
+    long messageId = [msgId longValue];
+    long long currentVoiceSentTime = 0;
+    for (RCMessageModel *model in self.conversationDataRepository) {
+        if (currentVoiceSentTime == 0) {
+            if (messageId == model.messageId) {
+                currentVoiceSentTime = model.sentTime;
             }
-            // 找到距离发送时间最近的一个音频消息
-            if (currentVoiceSentTime < rcMsg.sentTime && ([rcMsg.content isMemberOfClass:[RCVoiceMessage class]] ||
-                                                [rcMsg.content isMemberOfClass:[RCHQVoiceMessage class]]) &&
-                NO == rcMsg.receivedStatusInfo.isListened && rcMsg.messageDirection == MessageDirection_RECEIVE &&
-                rcMsg.content.destructDuration == 0) {
-                index = i;
-                break;
-            }
+            continue;
         }
-        if (index == self.conversationDataRepository.count - 1) {
-            self.isContinuousPlaying = NO;
+        if (currentVoiceSentTime < model.sentTime && ([model.content isMemberOfClass:RCVoiceMessage.class] ||
+                                                     [model.content isMemberOfClass:RCHQVoiceMessage.class]) &&
+            !model.receivedStatusInfo.isListened && model.messageDirection == MessageDirection_RECEIVE &&
+            model.content.destructDuration == 0) {
+            [self startPlayAudio:model];
+            return;
         }
+    }
+    self.isContinuousPlaying = NO;
+}
 
-        if (index != 0) {
-            NSIndexPath *indexPath = [NSIndexPath indexPathForItem:index inSection:0];
-            RCVoiceMessageCell *__cell =
-                (RCVoiceMessageCell *)[self.conversationMessageCollectionView cellForItemAtIndexPath:indexPath];
-            //如果是空说明被回收了，重新dequeue一个cell
-            if (__cell && ([__cell isKindOfClass:[RCVoiceMessageCell class]] || [__cell isKindOfClass:[RCHQVoiceMessageCell class]])) {
-                [rcMsg.receivedStatusInfo markAsListened];
-                [__cell setDataModel:rcMsg];
-                [__cell playVoice];
-            } else {
-                if ([rcMsg.content isKindOfClass:RCVoiceMessage.class]) {
-                    __cell = (RCVoiceMessageCell *)[self.conversationMessageCollectionView
-                        dequeueReusableCellWithReuseIdentifier:[[RCVoiceMessage class] getObjectName]
-                                                  forIndexPath:indexPath];
-                    [rcMsg.receivedStatusInfo markAsListened];
-                } else if ([rcMsg.content isKindOfClass:RCHQVoiceMessage.class]) {
-                    __cell = [self.conversationMessageCollectionView
-                        dequeueReusableCellWithReuseIdentifier:[[RCHQVoiceMessage class] getObjectName]
-                                                  forIndexPath:indexPath];
-                    if (((RCHQVoiceMessage *)rcMsg.content).localPath.length > 0) {
-                        [rcMsg.receivedStatusInfo markAsListened];
-                    }
-                }
-                [self.conversationMessageCollectionView reloadItemsAtIndexPaths:@[ indexPath ]];
-                [__cell setDataModel:rcMsg];
-                [__cell setDelegate:self];
-                if (__cell && ([__cell isKindOfClass:[RCVoiceMessageCell class]] || [__cell isKindOfClass:[RCHQVoiceMessageCell class]])) {                
-                    [__cell playVoice];
-                }
+- (void)startPlayAudio:(RCMessageModel *)model {
+    self.voicePlaybackGeneration++;
+    [[RCVoicePlayer defaultPlayer] playAudio:model owner:self];
+}
+
+- (void)voiceMessageListened:(NSNotification *)notification {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self voiceMessageListened:notification];
+        });
+        return;
+    }
+    for (NSArray<RCMessageModel *> *models in @[self.conversationDataRepository ?: @[], self.dataSource.cachedReloadMessages ?: @[]]) {
+        for (RCMessageModel *model in models) {
+            if (model.messageDirection == MessageDirection_RECEIVE &&
+                RCVoiceListenedNotificationMatchesMessage(notification, model.messageId, model.messageUId)) {
+                [model.receivedStatusInfo markAsListened];
             }
         }
-    });
+    }
+}
+
+- (void)markMessageListened:(RCMessageModel *)model {
+    if (model.receivedStatusInfo.isListened) {
+        return;
+    }
+    [model.receivedStatusInfo markAsListened];
+    [[RCCoreClient sharedCoreClient] setMessageReceivedStatus:model.messageId
+                                           receivedStatusInfo:model.receivedStatusInfo
+                                                   completion:nil];
 }
 
 - (BOOL)canBecomeFirstResponder {
@@ -3358,8 +5954,31 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     return [super canPerformAction:action withSender:sender];
 }
 
+- (BOOL)resignFirstResponder {
+    // 🎯 当RCConversationViewController丧失第一响应者身份时，清空UIMenuController的菜单项
+    // 这样可以避免消息cell的菜单项残留，影响输入框的菜单显示
+    UIMenuController *menu = [UIMenuController sharedMenuController];
+    
+    // 只有当菜单项不为空时才进行清空操作，避免不必要的UI更新
+    if (menu.menuItems.count > 0) {
+        // iOS 13+ 和之前版本的兼容性处理
+        if (@available(iOS 13.0, *)) {
+            // iOS 13+ 使用新的API，需要同时隐藏菜单和清空菜单项
+            [menu hideMenuFromView:self.view];
+            [menu setMenuItems:nil];
+        } else {
+            // iOS 13以下使用传统方式
+            [menu setMenuItems:nil];
+            [menu setMenuVisible:NO animated:NO];
+        }
+    }
+    [[RCMenuController sharedMenuController] hideMenuAnimated:NO];
+
+    return [super resignFirstResponder];
+}
+
 - (float)getSafeAreaExtraBottomHeight {
-    return [RCKitUtility getWindowSafeAreaInsets].bottom;
+    return [self conversationSafeAreaInsets].bottom;
 }
 
 - (BOOL)isExtensionCell:(RCMessageContent *)messageContent {
@@ -3380,6 +5999,9 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     [self.dataSource quitChatRoomIfNeed];
     
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    
+    // 清理批量提交管理器
+    [self.readReceiptBatchManager invalidate];
 
 }
 
@@ -3387,7 +6009,90 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     return self.locatedMessageSentTime != 0;
 }
 
+- (void)addMentionedUserToCurrentInput:(RCUserInfo *)userInfo {
+    if ([self edit_addMentionedUserToCurrentInput:userInfo]) {
+        return;
+    }
+    // 普通模式
+    if (self.chatSessionInputBarControl.isMentionedEnabled) {
+        [self.chatSessionInputBarControl addMentionedUser:userInfo];
+        [self.chatSessionInputBarControl.inputTextView becomeFirstResponder];
+    }
+}
+
+- (BOOL)isSupportReadReceiptV5 {
+    return [[RCCoreClient sharedCoreClient] getAppSettings].readReceiptVersion == RCMessageReadReceiptVersion5;
+}
+
+- (BOOL)isDisplayOnlineStatus {
+    NSString *userId = [RCCoreClient sharedCoreClient].currentUserInfo.userId;
+    // 只处理单聊且有自定义标题视图的情况
+    return self.conversationType == ConversationType_PRIVATE
+            && [RCUserOnlineStatusUtil shouldDisplayOnlineStatus]
+            && !([userId isEqualToString:self.targetId]);
+}
+
+#pragma mark - Title Management
+/**
+ * 重写 setTitle: 方法，支持外部通过 self.title 设置标题
+ * 
+ * @param title 标题文本
+ * 
+ * @discussion
+ *   - 当使用自定义标题视图时，将标题更新到自定义视图
+ *   - 否则使用系统默认的标题设置方式
+ */
+- (void)setTitle:(NSString *)title {
+    [super setTitle:title];
+    
+    // 如果有自定义标题视图，同步更新到自定义视图
+    if (self.conversationTitleView) {
+        [self.conversationTitleView setTitle:title];
+    }
+}
+
+/**
+ * 获取当前导航栏标题
+ * 
+ * @return 当前标题文本
+ */
+- (NSString *)currentNavigationTitle {
+    if (self.conversationTitleView) {
+        return self.conversationTitleView.titleLabel.text;
+    } else {
+        return self.navigationItem.title;
+    }
+}
+
+/// 更新导航栏标题的在线状态显示
+- (void)updateNavigationTitleOnlineStatus {
+    // 如果子类自定义了 titleView 那就不用处理了。
+    if (![self isDisplayOnlineStatus]
+        || !self.conversationTitleView
+        || ![self.navigationItem.titleView isKindOfClass:[self.conversationTitleView class]]) {
+        return;
+    }
+    
+    RCSubscribeUserOnlineStatus *onlineStatus = [[RCUserOnlineStatusManager sharedManager] getCachedOnlineStatus:self.targetId];
+    // 无论是否在线，都需要显示图标
+    [self.conversationTitleView updateOnlineStatus:onlineStatus.isOnline];
+    if (!onlineStatus) {
+        [[RCUserOnlineStatusManager sharedManager] fetchOnlineStatus:self.targetId processSubscribeLimit:NO];
+    }
+}
+
+- (void)updateNavigationTitle:(NSString *)title {
+    if (self.conversationTitleView) {
+        self.conversationTitleView.titleLabel.text = title;
+    } else {
+        self.navigationItem.title = title;
+    }
+}
+
 #pragma mark - 钩子
+- (void)fullScreenEditStateDidChange:(BOOL)isFullScreenEdit {
+}
+
 - (RCMessageContent *)willSendMessage:(RCMessageContent *)message {
     DebugLog(@"super %s", __FUNCTION__);
     return message;
@@ -3437,12 +6142,8 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 #pragma mark - Getter & Setter
 - (RCBaseImageView *)unreadRightBottomIcon {
     if (!_unreadRightBottomIcon) {
-        UIImage *msgCountIcon = RCResourceImage(@"bubble");
-        CGRect frame = CGRectMake(self.view.frame.size.width - 5.5 - 35, self.chatSessionInputBarControl.frame.origin.y - 12 - 35, 35, 35);
-        if ([RCKitUtility isRTL]) {
-            frame.origin.x = 5.5;
-        }
-        _unreadRightBottomIcon = [[RCBaseImageView alloc] initWithFrame:frame];
+        UIImage *msgCountIcon = RCDynamicImage(@"conversation_unread_button_bubble_img", @"bubble");
+        _unreadRightBottomIcon = [[RCBaseImageView alloc] initWithFrame:CGRectMake(0, 0, 35, 35)];
         _unreadRightBottomIcon.userInteractionEnabled = YES;
         _unreadRightBottomIcon.image = msgCountIcon;
         //        _unreadRightBottomIcon.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3461,7 +6162,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         _unReadNewMessageLabel.backgroundColor = [UIColor clearColor];
         _unReadNewMessageLabel.font = [[RCKitConfig defaultConfig].font fontOfAnnotationLevel];
         _unReadNewMessageLabel.textAlignment = NSTextAlignmentCenter;
-        _unReadNewMessageLabel.textColor = RCDYCOLOR(0xffffff, 0x111111);
+        _unReadNewMessageLabel.textColor = RCDynamicColor(@"control_title_white_color", @"0xffffff", @"0x111111");
         _unReadNewMessageLabel.center = CGPointMake(_unReadNewMessageLabel.frame.size.width / 2,
                                                     _unReadNewMessageLabel.frame.size.height / 2 - 2.5);
         [self.unreadRightBottomIcon addSubview:_unReadNewMessageLabel];
@@ -3485,12 +6186,12 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 - (RCBaseButton *)unReadButton {
     if (!_unReadButton) {
         _unReadButton = [RCBaseButton new];
-        CGFloat extraHeight = 0;
-        if ([self getSafeAreaExtraBottomHeight] > 0) {
-            extraHeight = 24; // 齐刘海屏的导航由20变成了44，需要额外加24
+        CGFloat height = 48;
+        if (![RCKitUtility isTraditionInnerThemes]) {
+            height = 32;
         }
-        _unReadButton.frame = CGRectMake(0, [RCKitUtility getWindowSafeAreaInsets].top + self.navigationController.navigationBar.frame.size.height + 14, 0, 48);
-        [_unReadButton setBackgroundImage:RCResourceImage(@"up") forState:UIControlStateNormal];
+        _unReadButton.frame = CGRectMake(0, 0, 0, height);
+        [_unReadButton setBackgroundImage:RCDynamicImage(@"conversation_unread_button_bg_img", @"up") forState:UIControlStateNormal];
         [_unReadButton addSubview:self.unReadMessageLabel];
         [_unReadButton addTarget:self
                           action:@selector(tapRightTopMsgUnreadButton:)
@@ -3511,7 +6212,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
             stringWithFormat:RCLocalizedString(@"Right_unReadMessage"), newMessageCount];
         _unReadMessageLabel.text = stringUnread;
         _unReadMessageLabel.font = [[RCKitConfig defaultConfig].font fontOfFourthLevel];
-        _unReadMessageLabel.textColor = RCDYCOLOR(0x111f2c, 0x0099ff);
+        _unReadMessageLabel.textColor = RCDynamicColor(@"primary_color", @"0x111f2c", @"0x0099ff");
         _unReadMessageLabel.textAlignment = NSTextAlignmentCenter;
         _unReadMessageLabel.tag = 1001;
     }
@@ -3521,12 +6222,16 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 - (RCBaseButton *)unReadMentionedButton {
     if (_unReadMentionedButton == nil) {
         _unReadMentionedButton = [RCBaseButton new];
-        _unReadMentionedButton.frame = CGRectMake(0, CGRectGetMaxY(self.unReadButton.frame) + 15, 0, 48);
-        [_unReadMentionedButton setBackgroundImage:RCResourceImage(@"up") forState:UIControlStateNormal];
+        CGFloat height = 48;
+        if (![RCKitUtility isTraditionInnerThemes]) {
+            height = 32;
+        }
+        _unReadMentionedButton.frame = CGRectMake(0, 0, 0, height);
+        [_unReadMentionedButton setBackgroundImage:RCDynamicImage(@"conversation_unread_button_bg_img", @"up") forState:UIControlStateNormal];
         [_unReadMentionedButton addTarget:self action:@selector(tapRightTopUnReadMentionedButton:) forControlEvents:UIControlEventTouchUpInside];
         [self.view addSubview:_unReadMentionedButton];
         [_unReadMentionedButton addSubview:self.unReadMentionedLabel];
-        [_unReadMentionedButton bringSubviewToFront:self.conversationMessageCollectionView];
+        [self.view setNeedsLayout];
     }
     return _unReadMentionedButton;
 }
@@ -3535,7 +6240,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     if (!_unReadMentionedLabel) {
         _unReadMentionedLabel = [[UILabel alloc] initWithFrame:CGRectMake(17 + 9 + 6, 0, 0, 48)];
         _unReadMentionedLabel.font = [[RCKitConfig defaultConfig].font fontOfFourthLevel];
-        _unReadMentionedLabel.textColor = RCDYCOLOR(0x111f2c, 0x0099ff);
+        _unReadMentionedLabel.textColor = RCDynamicColor(@"hint_color", @"0x111f2c", @"0x0099ff");
         _unReadMentionedLabel.textAlignment = NSTextAlignmentCenter;
         _unReadMentionedLabel.tag = 1002;
     }
@@ -3545,9 +6250,10 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 - (UIToolbar *)messageSelectionToolbar {
     if (!_messageSelectionToolbar) {
         _messageSelectionToolbar = [[UIToolbar alloc] init];
-        _messageSelectionToolbar.barTintColor = RCDYCOLOR(0xf5f6f9, 0x1c1c1c);
-        //解决UIToolbar 顶部的黑色线条问题
-        _messageSelectionToolbar.clipsToBounds = YES;
+        [_messageSelectionToolbar setShadowImage:[UIImage new] forToolbarPosition:UIBarPositionAny];
+        _messageSelectionToolbar.backgroundColor =  RCDynamicColor(@"common_background_color", @"0xf5f6f9", @"0x090909");
+        _messageSelectionToolbar.barTintColor = RCDynamicColor(@"common_background_color", @"0xf5f6f9", @"0x1c1c1c");
+
         RCButton *forwardBtn = [[RCButton alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
         [forwardBtn setImage:RCResourceImage(@"forward_message") forState:UIControlStateNormal];
         [forwardBtn addTarget:self action:@selector(forwardMessages) forControlEvents:UIControlEventTouchUpInside];
@@ -3572,6 +6278,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
 
         [_messageSelectionToolbar setItems:items animated:YES];
         _messageSelectionToolbar.translucent = NO;
+
     }
     return _messageSelectionToolbar;
 }
@@ -3593,7 +6300,7 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
         backString = RCLocalizedString(@"Back");
     }
     NSArray *items;
-    UIImage *imgMirror = RCResourceImage(@"navigator_btn_back");
+    UIImage *imgMirror = RCDynamicImage(@"navigation_bar_btn_back_img", @"navigator_btn_back");
     imgMirror = [RCSemanticContext imageflippedForRTL:imgMirror];
     if (self.conversationType == ConversationType_CUSTOMERSERVICE) {
         items = [RCKitUtility getLeftNavigationItems:imgMirror title:backString target:self action:@selector(customerServiceLeftCurrentViewController)];
@@ -3622,12 +6329,29 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     return _extensionView;
 }
 
+- (void)setIsTouchScrolled:(BOOL)isTouchScrolled {
+    if (isTouchScrolled != self.isTouchScrolled) {
+        _isTouchScrolled = isTouchScrolled;
+        [[NSNotificationCenter defaultCenter] postNotificationName:RCConversationViewScrollNotification object:@(isTouchScrolled)];
+    }
+}
+
 #pragma -mark private method
 - (void)p_didTapMessageCellForImageMessage:(RCMessageModel *)model {
     RCMessageContent *_messageContent = model.content;
+    if ([_messageContent isKindOfClass:RCImageV2Message.class] && _messageContent.destructDuration <= 0) {
+        RCImageInfo *small = [RCImageV2Display imageOfType:RCImageTypeSmall
+                                                content:(RCImageV2Message *)_messageContent];
+        if (small && ![RCImageV2Display localImage:small]) {
+            [self downloadImageV2ThumbnailForModel:model];
+            return;
+        }
+    }
     RCImageMessage *imageMsg = (RCImageMessage *)_messageContent;
     if (imageMsg.destructDuration > 0) {
         [self presentDestructImagePreviewController:model];
+    } else if (model.messageId <= 0 && [imageMsg isKindOfClass:RCImageV2Message.class]) {
+        [self presentImagePreviewController:model onlyPreviewCurrentMessage:YES];
     } else {
         [self presentImagePreviewController:model];
     }
@@ -3683,37 +6407,11 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     } else {
         self.isContinuousPlaying = NO;
     }
-    [model.receivedStatusInfo markAsListened];
-    NSUInteger row = [self.conversationDataRepository indexOfObject:model];
-    NSIndexPath *indexPath = [NSIndexPath indexPathForRow:row inSection:0];
-    RCVoiceMessageCell *cell =
-        (RCVoiceMessageCell *)[self.conversationMessageCollectionView cellForItemAtIndexPath:indexPath];
-    if (cell && [cell isKindOfClass:[RCVoiceMessageCell class]]) {
-        [cell playVoice];
-    }
-}
-
-- (void)p_didTapMessageCellForHQVoiceMessage:(RCMessageModel *)model {
-    RCMessageContent *_messageContent = model.content;
-    if ([RCKitUtility isAudioHolding]) {
-        NSString *alertMessage = RCLocalizedString(@"AudioHoldingWarning");
-        [RCAlertView showAlertController:nil message:alertMessage hiddenAfterDelay:1 inViewController:self];
-        return;
-    }
-    if (model.messageDirection == MessageDirection_RECEIVE && NO == model.receivedStatusInfo.isListened) {
-        self.isContinuousPlaying = YES;
+    RCVoicePlayer *player = [RCVoicePlayer defaultPlayer];
+    if (player.owner == self && player.isPlaying && model.messageId == player.messageId) {
+        [self stopPlayingVoiceMessage];
     } else {
-        self.isContinuousPlaying = NO;
-    }
-    if (((RCHQVoiceMessage *)_messageContent).localPath.length > 0) {
-        [model.receivedStatusInfo markAsListened];
-    }
-    NSUInteger row = [self.conversationDataRepository indexOfObject:model];
-    NSIndexPath *indexPath = [NSIndexPath indexPathForRow:row inSection:0];
-    RCHQVoiceMessageCell *cell =
-        (RCHQVoiceMessageCell *)[self.conversationMessageCollectionView cellForItemAtIndexPath:indexPath];
-    if (cell && [cell isKindOfClass:[RCHQVoiceMessageCell class]]) {
-        [cell playVoice];
+        [self startPlayAudio:model];
     }
 }
 
@@ -3746,4 +6444,80 @@ static NSString *const rcMessageBaseCellIndentifier = @"rcMessageBaseCellIndenti
     }
     // phoneNumber
 }
+
+#pragma mark - Edit Message
+
+- (BOOL)disableReferencedPreview:(RCMessageModel *)messageModel {
+    if ([RCReferencedContentView shouldShowQuoteCardForMessageModel:messageModel]) {
+        // V2 预览沿用按 UID 查询后的状态检查，不受同时存在的 V1 引用状态影响。
+        return NO;
+    }
+    if ([messageModel.content isKindOfClass:[RCReferenceMessage class]]) {
+        RCReferenceMessage *refMsg = (RCReferenceMessage *)messageModel.content;
+        if (refMsg.referMsgStatus == RCReferenceMessageStatusDeleted
+            || refMsg.referMsgStatus == RCReferenceMessageStatusRecalled) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)onEditMessage:(id)sender {
+    [self edit_onEditMessage:sender];
+}
+
+- (void)didTapEditRetryButton:(RCMessageModel *)model {
+    [self edit_didTapEditRetryButton:model];
+}
+
+#pragma mark RCEditBarControlDelegate
+
+- (void)editInputBarControl:(RCEditInputBarControl *)editInputBarControl didConfirmWithText:(NSString *)text {
+    [self edit_editInputBarControl:editInputBarControl didConfirmWithText:text];
+}
+
+- (void)editInputBarControlDidCancel:(RCEditInputBarControl *)editInputBarControl {
+    [self edit_editInputBarControlDidCancel:editInputBarControl];
+}
+
+- (void)editInputBarControl:(RCEditInputBarControl *)editInputBarControl shouldChangeFrame:(CGRect)frame {
+    [self edit_editInputBarControl:editInputBarControl shouldChangeFrame:frame];
+}
+
+- (void)editInputBarControl:(RCEditInputBarControl *)editInputBarControl
+           showUserSelector:(void (^)(RCUserInfo *selectedUser))selectedBlock
+                     cancel:(void (^)(void))cancelBlock {
+    [self edit_editInputBarControl:editInputBarControl showUserSelector:selectedBlock cancel:cancelBlock];
+}
+
+- (void)editInputBarControlRequestFullScreenEdit:(RCEditInputBarControl *)editInputBarControl {
+    [self edit_editInputBarControlRequestFullScreenEdit:editInputBarControl];
+}
+
+#pragma mark FullScreenEditViewDelegate
+
+- (void)fullScreenEditViewCollapse:(RCFullScreenEditView *)fullScreenEditView {
+    [self edit_fullScreenEditViewCollapse:fullScreenEditView];
+}
+
+- (void)fullScreenEditViewCancel:(RCFullScreenEditView *)fullScreenEditView {
+    [self edit_fullScreenEditViewCancel:fullScreenEditView];
+}
+
+- (void)fullScreenEditView:(RCFullScreenEditView *)fullScreenEditView didConfirmWithText:(NSString *)text {
+    [self edit_fullScreenEditView:fullScreenEditView didConfirmWithText:text];
+}
+
+- (void)fullScreenEditView:(RCFullScreenEditView *)fullScreenEditView showUserSelector:(void (^)(RCUserInfo * _Nonnull))selectedBlock cancel:(void (^)(void))cancelBlock {
+    [self edit_fullScreenEditView:fullScreenEditView showUserSelector:selectedBlock cancel:cancelBlock];
+}
+
+#pragma mark RCEditBarControlDataSource
+
+- (nullable RCUserInfo *)editInputBarControl:(RCEditInputBarControl *)editInputBarControl
+                            getUserInfo:(NSString *)userId {
+    return [self edit_editInputBarControl:editInputBarControl getUserInfo:userId];
+}
+
+
 @end

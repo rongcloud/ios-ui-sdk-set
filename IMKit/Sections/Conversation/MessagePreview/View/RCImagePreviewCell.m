@@ -6,6 +6,7 @@
 //  Copyright © 2021年 RongCloud. All rights reserved.
 //
 
+#import "RCImageV2Display.h"
 #import "RCImagePreviewCell.h"
 #import "RCloudImageView.h"
 #import <RongIMLibCore/RongIMLibCore.h>
@@ -17,8 +18,10 @@
 @property (nonatomic, strong) RCBaseScrollView *scrollView;
 @property (nonatomic, strong) RCloudImageView *previewImageView;
 @property (nonatomic, strong) RCImageMessageProgressView *progressView;
+@property (nonatomic, weak) NSTimer *failureTimer;
 @property(nonatomic, strong) UILabel *labFailed;
 @property(nonatomic, strong) UIImageView *imgFailed;
+@property(nonatomic, assign) CGSize previousLayoutSize;
 @end
 
 @implementation RCImagePreviewCell
@@ -33,19 +36,78 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     self.scrollView.frame = self.bounds;
-    [self resetSubviews];
-    [self.scrollView setContentSize:CGSizeMake(self.previewImageView.frame.size.width, self.previewImageView.frame.size.height)];
-    [self.progressView setCenter:CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2)];
+    if (!CGSizeEqualToSize(self.bounds.size, self.previousLayoutSize)) {
+        [self resetSubviews];
+    }
+    [self.progressView setCenter:CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds))];
+    if (self.labFailed.text.length > 0) {
+        [self layoutFailureForImageURL:[self imageURLForMessageModel:self.messageModel]];
+    }
 }
 
 #pragma mark - Public Methods
 
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    [self stopLoading];
+    self.messageModel = nil;
+    self.previewImageView.imageURL = nil;
+}
+
 - (void)configPreviewCellWithItem:(RCMessageModel *)model {
+    [self stopLoading];
     self.labFailed.text = nil;
     self.imgFailed.image = nil;
     self.messageModel = model;
     [self.scrollView setZoomScale:1.0];
     [self.progressView setCenter:CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2)];
+    if ([model.content isKindOfClass:RCImageV2Message.class]) {
+        RCImageV2Message *content = (RCImageV2Message *)model.content;
+        UIImage *placeholder = [RCImageV2Display localImage:
+            [RCImageV2Display imageOfType:RCImageTypeSmall content:content]];
+        self.previewImageView.placeholderImage = placeholder;
+        self.previewImageView.imageURL = nil;
+        self.progressView.hidden = NO;
+        [self.progressView startAnimating];
+        RCMessage *message = [RCImageV2Display messageForModel:model];
+        __weak typeof(self) weakSelf = self;
+        RCImageV2DownloadOption *option = [RCImageV2DownloadOption defaultOption];
+        option.imageType = RCImageTypeLarge;
+        [[RCCoreClient sharedCoreClient] downloadMediaMessage:message
+            option:option
+            progressBlock:nil
+            successBlock:^(RCMessage *downloadedMessage) {
+                if (weakSelf.messageModel != model) {
+                    return;
+                }
+                weakSelf.messageModel.content = downloadedMessage.content;
+                RCImageV2Message *content = (RCImageV2Message *)downloadedMessage.content;
+                NSString *path = nil;
+                for (RCImageInfo *image in content.images) {
+                    if (image.type == RCImageTypeLarge) {
+                        path = image.localPath;
+                        break;
+                    }
+                }
+                weakSelf.previewImageView.delegate = weakSelf;
+                [weakSelf.previewImageView setImageURL:[NSURL fileURLWithPath:path]];
+                [weakSelf stopLoading];
+                [weakSelf resizeSubviews];
+            }
+            errorBlock:^(RCErrorCode code) {
+                if (weakSelf.messageModel != model) {
+                    return;
+                }
+                [weakSelf scheduleFailure];
+            }
+            cancelBlock:^{
+                if (weakSelf.messageModel != model) {
+                    return;
+                }
+                [weakSelf showFailureForImageURL:[weakSelf imageURLForMessageModel:model]];
+            }];
+        return;
+    }
     RCImageMessage *imageContent = (RCImageMessage *)model.content;
     self.previewImageView.placeholderImage = imageContent.thumbnailImage;
     if (imageContent.localPath.length > 0 &&
@@ -71,8 +133,10 @@
 }
 
 - (void)resetSubviews {
+    self.previousLayoutSize = self.bounds.size;
     [self.scrollView setZoomScale:1.0 animated:NO];
     [self resizeSubviews];
+    self.scrollView.contentSize = self.previewImageView.frame.size;
 }
 
 #pragma mark - UIScrollViewDelegate
@@ -88,17 +152,13 @@
 #pragma mark -  RCloudImageViewDelegate
 
 - (void)imageViewLoadedImage:(RCloudImageView *)imageView {
-    //图片加载成功后，去掉加载中的标识
-    if (!self.progressView.hidden) {
-        [self.progressView stopAnimating];
-        self.progressView.hidden = YES;
-    }
+    [self stopLoading];
     [self resizeSubviews];
     [self.scrollView setContentSize:CGSizeMake(imageView.frame.size.width, imageView.frame.size.height)];
 }
 
 - (void)imageViewFailedToLoadImage:(RCloudImageView *)imageView error:(NSError *)error {
-    [NSTimer scheduledTimerWithTimeInterval:60.0 target:self selector:@selector(action:) userInfo:imageView repeats:NO];
+    [self scheduleFailure];
 }
 
 
@@ -137,7 +197,7 @@
     if (!_labFailed) {
         UILabel *failLabel = [[UILabel alloc] init];
         failLabel.textAlignment = NSTextAlignmentCenter;
-        failLabel.textColor = HEXCOLOR(0x999999);
+        failLabel.textColor = RCDynamicColor(@"text_secondary_color", @"0x999999", @"0x999999");
         _labFailed = failLabel;
     }
     return _labFailed;
@@ -150,22 +210,54 @@
     return _imgFailed;
 }
 
-- (void)action:(NSTimer *)scheduledTimer {
-    self.previewImageView.image = nil;
-    RCImageMessage *message = (RCImageMessage *)self.messageModel.content;
-    NSString *imageUrl = message.imageUrl;
+- (void)scheduleFailure {
+    if (!self.messageModel || self.failureTimer.isValid) {
+        return;
+    }
+    self.failureTimer = [NSTimer scheduledTimerWithTimeInterval:60.0 target:self
+                                                     selector:@selector(showPendingFailure:)
+                                                     userInfo:self.messageModel repeats:NO];
+}
+
+- (void)showPendingFailure:(NSTimer *)timer {
+    if (timer != self.failureTimer || timer.userInfo != self.messageModel) {
+        return;
+    }
+    [self showFailureForImageURL:[self imageURLForMessageModel:self.messageModel]];
+}
+
+- (NSString *)imageURLForMessageModel:(RCMessageModel *)model {
+    RCImageMessage *message = (RCImageMessage *)model.content;
+    if ([message isKindOfClass:RCImageV2Message.class]) {
+        return [RCImageV2Display imageOfType:RCImageTypeLarge content:(RCImageV2Message *)message].remoteUrl;
+    }
+    return message.imageUrl;
+}
+
+- (void)stopLoading {
+    [self.failureTimer invalidate];
+    self.failureTimer = nil;
     if (!self.progressView.hidden) {
         [self.progressView stopAnimating];
         [self.progressView setHidden:YES];
     }
+}
+
+- (void)showFailureForImageURL:(NSString *)imageUrl {
+    [self stopLoading];
+    self.previewImageView.image = nil;
+    [self layoutFailureForImageURL:imageUrl];
+}
+
+- (void)layoutFailureForImageURL:(NSString *)imageUrl {
     if ([imageUrl hasPrefix:@"http"]) {
-        self.imgFailed.image = RCResourceImage(@"broken");
+        self.imgFailed.image = RCDynamicImage(@"conversation_msg_cell_image_broken_img", @"broken");
         self.imgFailed.frame = CGRectMake(0, 0, 81, 60);
         self.imgFailed.center = CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2);
         self.labFailed.frame = CGRectMake(self.frame.size.width / 2 - 75, self.frame.size.height / 2 + 44, 150, 30);
         self.labFailed.text = RCLocalizedString(@"ImageLoadFailed");
     } else {
-        self.imgFailed.image = RCResourceImage(@"exclamation");
+        self.imgFailed.image = RCDynamicImage(@"image_preview_exclamation_img", @"exclamation");
         self.imgFailed.frame = CGRectMake(0, 0, 71, 71);
         self.imgFailed.center = CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2);
         self.labFailed.frame = CGRectMake(self.frame.size.width / 2 - 75, self.frame.size.height / 2 + 49.5, 150, 30);
@@ -199,8 +291,8 @@
 }
 
 - (void)resizeSubviews {
-    CGFloat width = self.frame.size.width;
-    CGFloat height = self.frame.size.height;
+    CGFloat width = CGRectGetWidth(self.bounds);
+    CGFloat height = CGRectGetHeight(self.bounds);
     UIImage *image = self.previewImageView.image;
     CGFloat imageWidth = image.size.width;
     CGFloat imageHeight = image.size.height;
@@ -328,7 +420,7 @@
         _progressView =
             [[RCImageMessageProgressView alloc] initWithFrame:CGRectMake(0, 0, 135, 135)];
         _progressView.label.hidden = YES;
-        _progressView.indicatorView.color = [UIColor blackColor];
+        _progressView.indicatorView.color = RCDynamicColor(@"pop_layer_background_color", @"0x000000", @"0x000000");
         _progressView.backgroundColor = [UIColor clearColor];
         [_progressView setCenter:CGPointMake(self.frame.size.width / 2, self.frame.size.height / 2)];
         _progressView.userInteractionEnabled = NO;

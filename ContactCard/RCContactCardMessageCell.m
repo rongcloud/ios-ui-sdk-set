@@ -11,6 +11,7 @@
 #import "UIColor+RCCCColor.h"
 #import "RCCCUtilities.h"
 #import "RCloudImageView.h"
+#import "RCUserInfoCacheManager.h"
 #define Cart_Message_Cell_Height 93
 #define Cart_Portrait_View_Width 40
 
@@ -31,6 +32,13 @@
     CGFloat messagecontentview_height = Cart_Message_Cell_Height;
     if (messagecontentview_height < RCKitConfigCenter.ui.globalMessagePortraitSize.height) {
         messagecontentview_height = RCKitConfigCenter.ui.globalMessagePortraitSize.height;
+    }
+    if ([RCReferencedContentView shouldShowQuoteCardForMessageModel:model]) {
+        CGFloat bubbleWidth = [RCMessageCellTool getMessageContentViewMaxWidthWithContainerWidth:collectionViewWidth];
+        CGFloat quoteHeight = [RCReferencedContentView quoteCardHeightForMessageModel:model maxWidth:MAX(bubbleWidth - 24, 0)];
+        CGFloat originalQuoteHeight = [RCReferencedContentView quoteCardHeightForMessageModel:model
+                                                                                   maxWidth:[RCMessageCellTool getMessageContentViewMaxWidth]];
+        extraHeight += quoteHeight - originalQuoteHeight;
     }
     messagecontentview_height += extraHeight;
     return CGSizeMake(collectionViewWidth, messagecontentview_height);
@@ -67,22 +75,20 @@
     } else {
         self.portraitView.layer.cornerRadius = 5.f;
     }
-    [self.portraitView
-        setPlaceholderImage:[RCCCUtilities imageNamed:@"default_portrait_msg" ofBundle:@"RongCloud.bundle"]];
+    [self.portraitView setPlaceholderImage:RCDynamicImage(@"conversation-list_cell_portrait_msg_img",@"default_portrait_msg")];
+
 
     //昵称label
     self.nameLabel = [[RCBaseLabel alloc] initWithFrame:CGRectZero];
     [self.nameLabel setFont:[UIFont systemFontOfSize:17.f]];
     [self.messageContentView addSubview:self.nameLabel];
     self.nameLabel.translatesAutoresizingMaskIntoConstraints = YES;
-    self.nameLabel.textColor = [RCKitUtility generateDynamicColor:[UIColor colorWithHexString:@"262626" alpha:1] darkColor:[UIColor colorWithHexString:@"ffffff" alpha:0.8]];
+    self.nameLabel.textColor =  RCDynamicColor(@"text_primary_color", @"0x262626", @"0xffffffcc");
     self.nameLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
 
     //分割线
     self.separationView = [[UIView alloc] initWithFrame:CGRectZero];
-    self.separationView.backgroundColor =
-        [RCKitUtility generateDynamicColor:[UIColor colorWithHexString:@"ededed" alpha:1]
-                                 darkColor:[UIColor colorWithHexString:@"373737" alpha:1]];
+    self.separationView.backgroundColor = RCDynamicColor(@"line_background_color", @"0xededed", @"0x373737");
     self.separationView.translatesAutoresizingMaskIntoConstraints = YES;
     [self.messageContentView addSubview:self.separationView];
 
@@ -90,7 +96,7 @@
     self.typeLabel = [[RCBaseLabel alloc] initWithFrame:CGRectZero];
     self.typeLabel.text = RCLocalizedString(@"ContactCard");
     self.typeLabel.font = [UIFont systemFontOfSize:12.f];
-    self.typeLabel.textColor = [RCKitUtility generateDynamicColor:[UIColor colorWithHexString:@"939393" alpha:1] darkColor:[UIColor colorWithHexString:@"ffffff" alpha:0.4]];
+    self.typeLabel.textColor = RCDynamicColor(@"text_secondary_color", @"0x939393", @"0xffffff66");
     [self.messageContentView addSubview:self.typeLabel];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -118,6 +124,11 @@
     [self setAutoLayout];
 }
 
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self updateCardContentLayout];
+}
+
 - (void)setAutoLayout {
     RCContactCardMessage *cardMessage = (RCContactCardMessage *)self.model.content;
     if (cardMessage) {
@@ -126,17 +137,11 @@
         if (portraitUri.length < 1) {
             RCUserInfo *userInfo = [[RCIM sharedRCIM] getUserInfoCache:cardMessage.userId];
             if (userInfo == nil || userInfo.portraitUri.length < 1) {
-                if ([[RCIM sharedRCIM]
-                            .userInfoDataSource respondsToSelector:@selector(getUserInfoWithUserId:completion:)]) {
-                    [[RCIM sharedRCIM]
-                            .userInfoDataSource
-                        getUserInfoWithUserId:cardMessage.userId
-                                   completion:^(RCUserInfo *userInfo) {
-                                       dispatch_async(dispatch_get_main_queue(), ^{
-                                           [self.portraitView setImageURL:[NSURL URLWithString:userInfo.portraitUri]];
-                                       });
-                                   }];
-                }
+                [[RCUserInfoCacheManager sharedManager] getUserInfo:cardMessage.userId complete:^(RCUserInfo * _Nonnull userInfo) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [self.portraitView setImageURL:[NSURL URLWithString:userInfo.portraitUri]];
+                    });
+                }];
             } else {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self.portraitView setImageURL:[NSURL URLWithString:userInfo.portraitUri]];
@@ -147,18 +152,26 @@
         }
     }
     CGSize size = [[self class] sizeOfMessageCell];
+    CGFloat containerWidth = self.hostCollectionView ? CGRectGetWidth(self.hostCollectionView.bounds) : CGRectGetWidth(self.bounds);
+    size.width = [RCMessageCellTool getMessageContentViewMaxWidthWithContainerWidth:containerWidth];
     self.messageContentView.contentSize = size;
     self.typeLabel.accessibilityLabel = @"typeLabel";
     self.nameLabel.accessibilityLabel  = @"nameLabel";
     self.portraitView.accessibilityLabel  = @"portraitView";
+    [self updateCardContentLayout];
+}
+
+- (void)updateCardContentLayout {
+    CGSize size = self.messageContentView.bounds.size;
     if ([RCKitUtility isRTL]) {
         self.portraitView.frame = CGRectMake(size.width - Cart_Portrait_View_Width- 12, 10, Cart_Portrait_View_Width, Cart_Portrait_View_Width);
-        self.nameLabel.frame = CGRectMake(12, 17.5,  self.portraitView.frame.origin.x - 24 , 25);
+        self.nameLabel.frame = CGRectMake(12, 17.5, MAX(self.portraitView.frame.origin.x - 24, 0), 25);
         self.separationView.frame = CGRectMake(CGRectGetMinX(self.nameLabel.frame),CGRectGetMaxY(self.portraitView.frame)+12, self.messageContentView.frame.size.width - 12 * 2, 0.5);
         self.typeLabel.frame = CGRectMake(CGRectGetMinX(self.separationView.frame),CGRectGetMaxY(self.portraitView.frame)+16.5, self.separationView.frame.size.width, 16.5);
     } else {
         self.portraitView.frame = CGRectMake(12, 10, Cart_Portrait_View_Width, Cart_Portrait_View_Width);
-        self.nameLabel.frame = CGRectMake(CGRectGetMaxX(self.portraitView.frame)+12, 17.5, 100, 25);
+        CGFloat nameX = CGRectGetMaxX(self.portraitView.frame) + 12;
+        self.nameLabel.frame = CGRectMake(nameX, 17.5, MAX(size.width - nameX - 12, 0), 25);
         self.separationView.frame = CGRectMake(CGRectGetMinX(self.portraitView.frame),CGRectGetMaxY(self.portraitView.frame)+12, self.messageContentView.frame.size.width - 12 * 2, 0.5);
         self.typeLabel.frame = CGRectMake(CGRectGetMinX(self.portraitView.frame),CGRectGetMaxY(self.portraitView.frame)+16.5, self.separationView.frame.size.width, 16.5);
     }

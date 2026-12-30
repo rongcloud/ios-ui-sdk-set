@@ -19,9 +19,15 @@
 @property (nonatomic, strong) RCMessageModel *messageModel;
 
 /*!
- 当前预览的图片消息
+ 当前页的 RCImageMessage。预览 RCImageV2Message 或没有当前页时返回 nil。
+ 支持两种图片消息的调用方可使用 currentPreviewMessage。
  */
-@property (nonatomic, strong) RCImageMessage *currentPreviewImage;
+@property (nonatomic, strong) RCImageMessage *currentPreviewImage __deprecated_msg("Use currentPreviewMessage instead.");
+
+/*!
+ 当前预览的图片消息内容，包含 RCImageMessage 和 RCImageV2Message
+ */
+@property (nonatomic, strong, readonly, nullable) RCMessageContent *currentPreviewMessage;
 
 /*!
  是否只预览当前图片消息，默认为 NO，支持当前会话图片消息滑动预览，如果设置为 YES， 只预览当前图片消息

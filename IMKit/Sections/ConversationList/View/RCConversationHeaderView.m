@@ -48,7 +48,7 @@
         [[RCMessageBubbleTipView alloc] initWithParentView:self
                                                  alignment:RC_MESSAGE_BUBBLE_TIP_VIEW_ALIGNMENT_TOP_RIGHT];
     }
-    self.bubbleView.bubbleTipBackgroundColor = HEXCOLOR(0xf43530);
+    self.bubbleView.bubbleTipBackgroundColor =  RCDynamicColor(@"hint_color", @"0xf43530", @"0xf43530");
     
     [self addSubviewConstraints];
 }
@@ -67,6 +67,8 @@
 }
 
 - (void)resetDefaultLayout:(RCConversationModel *)reuseModel {
+    // 作废上一会话的头像请求，避免旧回调覆盖重置后的图片。
+    self.headerImageView.imageURL = nil;
     UIImage *placeholderImage = nil;
     UIImage *cachedImage = [self getCachedImage:reuseModel];
     if (cachedImage) {
@@ -150,7 +152,7 @@
         _headerImageView.layer.cornerRadius = 4;
         _headerImageView.layer.masksToBounds = YES;
         _headerImageView.image = nil;
-        _headerImageView.placeholderImage = RCResourceImage(@"default_portrait");
+        _headerImageView.placeholderImage = RCDynamicImage(@"conversation-list_cell_portrait_img",@"default_portrait");
         _headerImageView.userInteractionEnabled = YES;
     }
     return _headerImageView;

@@ -17,7 +17,7 @@
 
 @interface RCPluginBoardView () <UICollectionViewDataSource, UICollectionViewDelegate> {
     RCPageControl *_pageCtrl;
-    CGFloat _lastWidth;
+    BOOL _needsPageAlignment;
     NSInteger _currentIndex;
 }
 @property (strong, nonatomic) RCPluginBoardHorizontalCollectionViewLayout *layout;
@@ -39,12 +39,13 @@
         self.contentView.scrollEnabled = YES;
         [self addSubview:self.contentView];
         self.extensionView = [[UIView alloc] initWithFrame:contentViewFrame];
+        self.extensionView.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [self.extensionView setHidden:YES];
-        self.extensionView.backgroundColor = RCDYCOLOR(0xf5f6f9, 0x1c1c1c);
+        self.extensionView.backgroundColor = RCDynamicColor(@"common_background_color", @"0xF5F6F9", @"0x1c1c1c");
         [self addSubview:self.extensionView];
         [self.contentView setShowsHorizontalScrollIndicator:NO];
         [self.contentView setShowsVerticalScrollIndicator:NO];
-        [self.contentView setBackgroundColor:RCDYCOLOR(0xf5f6f9, 0x1c1c1c)];
+        [self.contentView setBackgroundColor:RCDynamicColor(@"common_background_color", @"0xF5F6F9", @"0x1c1c1c")];
         [self.contentView registerClass:[RCPluginBoardItem class] forCellWithReuseIdentifier:RCPluginBoardCell];
         if ([RCKitUtility isRTL]) {
             [self.contentView setTransform:CGAffineTransformMakeScale(-1, 1)];
@@ -59,30 +60,21 @@
     [self fitDarkMode];
 }
 
-- (void)setFrame:(CGRect)frame {
-    [super setFrame:frame];
-    if (_lastWidth != self.bounds.size.width) {
-        dispatch_async(dispatch_get_main_queue(), ^{
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    BOOL sizeChanged = !CGSizeEqualToSize(self.contentView.bounds.size, self.bounds.size);
+    if (!sizeChanged && !_needsPageAlignment) {
+        return;
+    }
+    _needsPageAlignment = NO;
+    [UIView performWithoutAnimation:^{
+        if (sizeChanged) {
             self.contentView.frame = self.bounds;
-            [_contentView reloadData];
-            [self scrollToCurrentIndexIfNeeded];
-        });
-    }
-    _lastWidth = self.bounds.size.width;
-}
-
-- (void)scrollToCurrentIndexIfNeeded {
-    if (_currentIndex >= _allItems.count) {
-        return;
-    }
-    BOOL needScroll = _currentIndex == 1 || [RCKitUtility isRTL];
-    if (!needScroll) {
-        return;
-    }
-    [_contentView scrollToItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:_currentIndex]
-                         atScrollPosition:[RCKitUtility isRTL] ? UICollectionViewScrollPositionRight : UICollectionViewScrollPositionLeft
-                                 animated:[RCKitUtility isRTL] ? NO : YES];
-    _pageCtrl.currentPage = _currentIndex;
+            [self.layout invalidateLayout];
+        }
+        [self.contentView layoutIfNeeded];
+        self.contentView.contentOffset = CGPointMake(self->_currentIndex * CGRectGetWidth(self.contentView.bounds), 0);
+    }];
 }
 
 #pragma mark - Public Methods
@@ -205,11 +197,11 @@
 
 #pragma mark - UIScrollViewDelegate
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    CGPoint offset = scrollView.contentOffset;
-    CGRect bounds = scrollView.frame;
-    int currentIndex = offset.x / bounds.size.width;
-    _currentIndex = currentIndex;
-    [_pageCtrl setCurrentPage:currentIndex];
+    CGFloat width = CGRectGetWidth(scrollView.bounds);
+    if (width > 0) {
+        _currentIndex = lround(scrollView.contentOffset.x / width);
+        _pageCtrl.currentPage = _currentIndex;
+    }
 }
 
 #pragma mark - Dark Mode
@@ -243,8 +235,10 @@
     }
     _pageCtrl = [[RCPageControl alloc]
         initWithFrame:CGRectMake(0, self.bounds.size.height - 25, self.bounds.size.width, 8)];
+    _pageCtrl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+    _currentIndex = MIN(_currentIndex, MAX(0, pages - 1));
+    _pageCtrl.numberOfPages = pages;
     _pageCtrl.currentPage = _currentIndex;
-    _pageCtrl.numberOfPages = pages; //当前页
     [self addSubview:_pageCtrl];
     [self bringSubviewToFront:self.extensionView];
 }
@@ -266,6 +260,10 @@
 
 //用于动画效果
 - (void)setHidden:(BOOL)hidden {
+    if (self.hidden && !hidden) {
+        _needsPageAlignment = YES;
+        [self setNeedsLayout];
+    }
     CGRect viewRect = self.frame;
     if (hidden) {
         viewRect.origin.y = [self getBoardViewBottonOriginY];

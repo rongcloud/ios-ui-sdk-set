@@ -14,12 +14,12 @@
 + (UIImage *)getDefaultMessageCellBackgroundImage:(RCMessageModel *)model{
     UIImage *bubbleImage;
     if (MessageDirection_RECEIVE == model.messageDirection) {
-        bubbleImage = RCResourceImage(@"chat_from_bg_normal");
+        bubbleImage = RCDynamicImage(@"conversation_msg_cell_bg_from_img", @"chat_from_bg_normal");
     } else {
         if ([self isWhiteBubbleImageWithSendMesageCell:model.objectName]) {
-            bubbleImage = RCResourceImage(@"chat_to_bg_white");
+            bubbleImage = RCDynamicImage(@"conversation_msg_cell_bg_white_img", @"chat_to_bg_white");
         }else{
-            bubbleImage = RCResourceImage(@"chat_to_bg_normal");
+            bubbleImage = RCDynamicImage(@"conversation_msg_cell_bg_to_img", @"chat_to_bg_normal");
         }
     }
     if ([RCKitUtility isRTL]) {
@@ -30,7 +30,7 @@
 }
 
 + (UIImage *)translationTextBackgroundImage {
-    UIImage *bubbleImage = RCResourceImage(@"translation_from_bg_normal");
+    UIImage *bubbleImage = RCDynamicImage(@"conversation_msg_cell_bg_to_img", @"translation_from_bg_normal");
     bubbleImage = [self getResizableImage:bubbleImage];
     return bubbleImage;
 }
@@ -44,15 +44,23 @@
 }
 
 + (CGFloat)getMessageContentViewMaxWidth{
+    return [self getMessageContentViewMaxWidthWithContainerWidth:SCREEN_WIDTH];
+}
+
++ (CGFloat)getMessageContentViewMaxWidthWithContainerWidth:(CGFloat)containerWidth {
     float screenRatio = 0.637;
-    if (SCREEN_WIDTH <= 320) {
+    if (containerWidth <= 320) {
         screenRatio = 0.6;
     }
-    float maxWidth = (int)(SCREEN_WIDTH * screenRatio) + 7;
+    float maxWidth = (int)(containerWidth * screenRatio) + 7;
     return maxWidth;
 }
 
 + (CGSize)getThumbnailImageSize:(UIImage *)image {
+    return [self getThumbnailImageSizeForOriginalSize:image.size];
+}
+
++ (CGSize)getThumbnailImageSizeForOriginalSize:(CGSize)imageSize {
     //图片消息最小值为 100 X 100，最大值为 240 X 240
     // 重新梳理规则，如下：
     // 1、宽高任意一边小于 100 时，如：20 X 40 ，则取最小边，按比例放大到 100 进行显示，如最大边超过240 时，居中截取 240
@@ -61,7 +69,6 @@
     // 3、宽高任意一边大于240时，分两种情况：
     //(1）如果宽高比没有超过 2.4，等比压缩，取长边 240 进行显示。
     //(2）如果宽高比超过 2.4，等比缩放（压缩或者放大），取短边 100，长边居中截取 240 进行显示。
-    CGSize imageSize = image.size;
     CGFloat maxSize = [RCCoreClient sharedCoreClient].imageCompressConfig.maxSize / 2;
     CGFloat minSize = [RCCoreClient sharedCoreClient].imageCompressConfig.minSize / 2;
     CGFloat imageMaxLength = maxSize > 0 ? maxSize : 120;
@@ -137,12 +144,31 @@
 }
 
 + (NSDictionary *)getTextLinkOrPhoneNumberAttributeDictionary:(RCMessageDirection)msgDirection{
+
     if (msgDirection == MessageDirection_SEND ) {
+        UIColor *linkColor = RCDynamicColor(@"link_color", @"0x0099ff", @"0x005F9E");
+        if (linkColor) {
+            return @{@(NSTextCheckingTypeLink) :
+                         @{NSForegroundColorAttributeName : linkColor,
+                           NSUnderlineColorAttributeName :linkColor,
+                           NSUnderlineStyleAttributeName : @(NSUnderlineStyleSingle)
+                         },
+                     @(NSTextCheckingTypePhoneNumber) : @{ NSForegroundColorAttributeName : linkColor}
+            };
+        }
         return @{@(NSTextCheckingTypeLink) : @{NSForegroundColorAttributeName : RCDYCOLOR(0x0099ff, 0x005F9E)},
                  @(NSTextCheckingTypePhoneNumber) : @{ NSForegroundColorAttributeName : [RCKitUtility generateDynamicColor:HEXCOLOR(0x0099ff) darkColor:HEXCOLOR(0x005F9E)]
                  }
         };
     }else{
+        UIColor *linkColor = RCDynamicColor(@"link_color", @"0x0099ff", @"0x1290e2");
+        if (linkColor) {
+            return @{@(NSTextCheckingTypeLink) : @{NSForegroundColorAttributeName : linkColor,
+                                                   NSUnderlineColorAttributeName :linkColor,
+                                                   NSUnderlineStyleAttributeName : @(NSUnderlineStyleSingle)},
+                     @(NSTextCheckingTypePhoneNumber) : @{ NSForegroundColorAttributeName : linkColor}
+            };
+        }
         return @{@(NSTextCheckingTypeLink) : @{NSForegroundColorAttributeName : RCDYCOLOR(0x0099ff, 0x1290e2)},
                  @(NSTextCheckingTypePhoneNumber) : @{ NSForegroundColorAttributeName : [RCKitUtility generateDynamicColor:HEXCOLOR(0x0099ff) darkColor:HEXCOLOR(0x1290e2)]
                  }

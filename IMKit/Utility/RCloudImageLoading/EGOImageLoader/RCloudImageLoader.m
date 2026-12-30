@@ -26,6 +26,7 @@
 
 #import "RCloudImageLoader.h"
 #import "RCloudCache.h"
+#import "RCloudMediaManager.h"
 #import "RCloudImageLoadConnection.h"
 #import <RongIMLibCore/RongIMLibCore.h>
 
@@ -58,6 +59,10 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
 #endif
 
 @interface RCloudImageLoader ()
+@property (nonatomic, strong) NSOperationQueue *diskCacheQueue;
+@property (nonatomic, strong) NSMutableSet *pendingDiskCacheKeys;
+@property (nonatomic, strong) NSCache *memoryImageCache;
+
 #if __EGOIL_USE_BLOCKS
 - (void)handleCompletionsForConnection:(EGOImageLoadConnection *)connection
                                  image:(UIImage *)image
@@ -65,7 +70,10 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
 #endif
 @end
 
-@implementation RCloudImageLoader
+@implementation RCloudImageLoader {
+    dispatch_queue_t _displayQueue;
+    NSMutableDictionary<id<NSCopying>, NSMutableArray *> *_displayRequests;
+}
 @synthesize currentConnections = _currentConnections;
 
 + (RCloudImageLoader *)sharedImageLoader {
@@ -80,8 +88,16 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
 
 - (instancetype)init {
     if ((self = [super init])) {
+        _displayQueue = dispatch_queue_create("cn.rongcloud.imkit.display-cache", DISPATCH_QUEUE_SERIAL);
+        _displayRequests = [NSMutableDictionary dictionary];
         connectionsLock = [[NSLock alloc] init];
         currentConnections = [[NSMutableDictionary alloc] init];
+        _diskCacheQueue = [[NSOperationQueue alloc] init];
+        _diskCacheQueue.maxConcurrentOperationCount = 1;
+        _diskCacheQueue.name = @"cn.rongcloud.imkit.image-loader.disk-cache";
+        _pendingDiskCacheKeys = [[NSMutableSet alloc] init];
+        _memoryImageCache = [[NSCache alloc] init];
+        _memoryImageCache.countLimit = 200;
 
 #if __EGOIL_USE_BLOCKS
         _operationQueue = dispatch_queue_create("com.enormego.EGOImageLoader", NULL);
@@ -91,6 +107,69 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
     }
 
     return self;
+}
+
+- (NSString *)displayKeyForPath:(NSString *)path {
+    return keyForURL([NSURL fileURLWithPath:path], @"downsize-v1");
+}
+
+- (void)loadDisplayImage:(UIImage *)image sourceData:(NSData *)sourceData sourcePath:(NSString *)sourcePath
+         completion:(void (^)(UIImage *))completion {
+    if (!completion) return;
+    dispatch_async(_displayQueue, ^{
+        @autoreleasepool {
+            UIImage *source = image;
+            if (!source && sourceData) source = [UIImage imageWithData:sourceData];
+            if (!source && sourcePath.length) source = [UIImage imageWithContentsOfFile:sourcePath];
+            if (![self shouldDownsizeDisplayImage:source]) {
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(source); });
+                return;
+            }
+            NSString *key = sourcePath.length && !sourceData ? [self displayKeyForPath:sourcePath] : nil;
+            RCloudCache *cache = [RCloudCache currentCache];
+            if (key && [cache hasCacheForKey:key]) {
+                UIImage *cached = [cache imageForKey:key];
+                if (cached) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ completion(cached); });
+                    return;
+                }
+            }
+            id<NSCopying> requestKey = key ?: (id)sourceData;
+            if (requestKey && self->_displayRequests[requestKey]) {
+                [self->_displayRequests[requestKey] addObject:[completion copy]];
+                return;
+            }
+            if (requestKey) self->_displayRequests[requestKey] = [NSMutableArray arrayWithObject:[completion copy]];
+            [self downsizeDisplayImage:source completion:^(UIImage *result, BOOL doNothing) {
+                void (^finish)(void) = ^{
+                    dispatch_async(self->_displayQueue, ^{
+                        NSArray *callbacks = requestKey ? [self->_displayRequests[requestKey] copy] : @[[completion copy]];
+                        if (requestKey) [self->_displayRequests removeObjectForKey:requestKey];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            for (void (^callback)(UIImage *) in callbacks) callback(result);
+                        });
+                    });
+                };
+                if (key && result && !doNothing) {
+                    NSData *displayData = UIImagePNGRepresentation(result);
+                    if (displayData) {
+                        [cache setData:displayData forKey:key completion:finish];
+                        return;
+                    }
+                }
+                finish();
+            }];
+        }
+    });
+}
+
+- (BOOL)shouldDownsizeDisplayImage:(UIImage *)image {
+    return [[RCloudMediaManager sharedManager] shouldDownsizeImage:image];
+}
+
+- (void)downsizeDisplayImage:(UIImage *)image completion:(RCDownsizeImageBlock)completion {
+    [[RCloudMediaManager sharedManager] downsizeImage:image completionBlock:completion
+                                      progressBlock:^(UIImage *partial, BOOL doNothing) {}];
 }
 
 - (RCloudImageLoadConnection *)loadingConnectionForURL:(NSURL *)aURL {
@@ -116,6 +195,7 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
 }
 
 - (void)clearCacheForURL:(NSURL *)aURL {
+    [self.memoryImageCache removeObjectForKey:keyForURL(aURL, nil)];
     [self clearCacheForURL:aURL style:nil];
 }
 
@@ -158,10 +238,7 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
 }
 
 #if __EGOIL_USE_NOTIF
-- (void)loadImageForURL:(NSURL *)aURL observer:(id<RCloudImageLoaderObserver>)observer {
-    if (!aURL)
-        return;
-
+- (void)addObserver:(id<RCloudImageLoaderObserver>)observer forURL:(NSURL *)aURL {
     if ([observer respondsToSelector:@selector(imageLoaderDidLoad:)]) {
         [[NSNotificationCenter defaultCenter] addObserver:observer
                                                  selector:@selector(imageLoaderDidLoad:)
@@ -175,6 +252,13 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
                                                      name:kImageNotificationLoadFailed(aURL)
                                                    object:self];
     }
+}
+
+- (void)loadImageForURL:(NSURL *)aURL observer:(id<RCloudImageLoaderObserver>)observer {
+    if (!aURL)
+        return;
+
+    [self addObserver:observer forURL:aURL];
 
     [self loadImageForURL:aURL];
 }
@@ -182,20 +266,84 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
 - (UIImage *)imageForURL:(NSURL *)aURL shouldLoadWithObserver:(id<RCloudImageLoaderObserver>)observer {
     if (!aURL)
         return nil;
-    if ([self hasLoadedImageURL:aURL]) {
-        UIImage *anImage = [[RCloudCache currentCache] imageForKey:keyForURL(aURL, nil)];
-        return anImage;
-    } else {
-        if (aURL.scheme == nil) {
-            UIImage *anImage = [UIImage imageNamed:[aURL absoluteString]];
-            if (anImage) {
-                [[RCloudCache currentCache] setImage:anImage forKey:keyForURL(aURL, nil)];
-                return anImage;
-            }
+
+    NSString *cacheKey = keyForURL(aURL, nil);
+    UIImage *memoryImage = [self.memoryImageCache objectForKey:cacheKey];
+    if (memoryImage) {
+        return memoryImage;
+    }
+
+    NSString *scheme = aURL.scheme.lowercaseString;
+    BOOL shouldLoadDiskCacheAsynchronously =
+        [NSThread isMainThread] && observer &&
+        ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]);
+    if (shouldLoadDiskCacheAsynchronously) {
+        [self addObserver:observer forURL:aURL];
+        if ([self isLoadingImageURL:aURL]) {
+            return nil;
         }
-        [self loadImageForURL:aURL observer:observer];
+
+        // UI 图片加载必须避开主线程磁盘访问；相同 URL 只执行一次磁盘查询，结果通过原有通知分发。
+        BOOL shouldLoadDiskCache = NO;
+        [connectionsLock lock];
+        if (![self.pendingDiskCacheKeys containsObject:cacheKey]) {
+            [self.pendingDiskCacheKeys addObject:cacheKey];
+            shouldLoadDiskCache = YES;
+        }
+        [connectionsLock unlock];
+
+        if (shouldLoadDiskCache) {
+            __weak typeof(self) weakSelf = self;
+            [self.diskCacheQueue addOperationWithBlock:^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf) {
+                    return;
+                }
+                UIImage *cachedImage = nil;
+                NSData *cachedData = nil;
+                if ([[RCloudCache currentCache] hasCacheForKey:cacheKey]) {
+                    cachedData = [[RCloudCache currentCache] dataForKey:cacheKey];
+                    cachedImage = [UIImage imageWithData:cachedData];
+                }
+                [[NSOperationQueue mainQueue] addOperationWithBlock:^{
+                    [connectionsLock lock];
+                    [strongSelf.pendingDiskCacheKeys removeObject:cacheKey];
+                    [connectionsLock unlock];
+
+                    if (cachedImage) {
+                        [strongSelf.memoryImageCache setObject:cachedImage forKey:cacheKey];
+                        NSNotification *notification =
+                            [NSNotification notificationWithName:kImageNotificationLoaded(aURL)
+                                                          object:strongSelf
+                                                        userInfo:@{
+                                                            @"image" : cachedImage,
+                                                            @"originalImageData" : cachedData,
+                                                            @"imageURL" : aURL
+                                                        }];
+                        [[NSNotificationCenter defaultCenter] postNotification:notification];
+                    } else {
+                        [strongSelf loadImageForURL:aURL];
+                    }
+                }];
+            }];
+        }
         return nil;
     }
+
+    if ([self hasLoadedImageURL:aURL]) {
+        return [[RCloudCache currentCache] imageForKey:keyForURL(aURL, nil)];
+    }
+
+    if (aURL.scheme == nil) {
+        UIImage *anImage = [UIImage imageNamed:[aURL absoluteString]];
+        if (anImage) {
+            [[RCloudCache currentCache] setImage:anImage forKey:keyForURL(aURL, nil)];
+            return anImage;
+        }
+    }
+
+    [self loadImageForURL:aURL observer:observer];
+    return nil;
 }
 
 - (NSData *)getImageDataForURL:(NSURL *)aURL {
@@ -305,6 +453,8 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
             errDomain = NSURLErrorDomain;
         }
         NSError *error = [NSError errorWithDomain:errDomain code:406 userInfo:nil];
+        RCLogE(@"image load error, imageUrl:%@, image type is illegal",connection.imageURL);
+        
 #if __EGOIL_USE_NOTIF
         NSNotification *notification =
             [NSNotification notificationWithName:kImageNotificationLoadFailed(connection.imageURL)
@@ -325,6 +475,7 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
 
     } else {
         NSData *originalImageData = targetData;
+        [self.memoryImageCache setObject:anImage forKey:keyForURL(connection.imageURL, nil)];
         [[RCloudCache currentCache] setData:targetData
                                      forKey:keyForURL(connection.imageURL, nil)
                         withTimeoutInterval:[RCloudCache currentCache].defaultTimeoutInterval];
@@ -362,6 +513,8 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
     self.currentConnections = [currentConnections copy];
     [connectionsLock unlock];
 
+    RCLogE(@"image load error, imageUrl:%@,error:%@",connection.imageURL, error);
+    
 #if __EGOIL_USE_NOTIF
     NSNotification *notification =
         [NSNotification notificationWithName:kImageNotificationLoadFailed(connection.imageURL)
@@ -426,6 +579,9 @@ inline static NSString *keyForURL(NSURL *url, NSString *style) {
 #endif
 
     self.currentConnections = nil;
+    self.diskCacheQueue = nil;
+    self.pendingDiskCacheKeys = nil;
+    self.memoryImageCache = nil;
 
 #if !__has_feature(objc_arc)
     [currentConnections release];

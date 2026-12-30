@@ -16,6 +16,7 @@
 #import "RCLocationMessage+imkit.h"
 #import "RCForwardKeyItem.h"
 #import "RCDownloadHelper.h"
+#import "RCIM.h"
 
 #define BASE_HEAD @"baseHead"
 #define BASE_BOTTOM @"baseBottom"
@@ -70,8 +71,8 @@
 - (instancetype)init {
     self = [super init];
     if (self) {
-        NSString *templateFilePath = [[[NSBundle mainBundle] pathForResource:@"RongCloud" ofType:@"bundle"]
-            stringByAppendingPathComponent:@"template.json"];
+        NSString *bundlePath = [RCKitUtility bundlePathWithName:@"RongCloud"];
+        NSString *templateFilePath = [bundlePath stringByAppendingPathComponent:@"template.json"];
         NSData *templateJsonData = [NSData dataWithContentsOfFile:templateFilePath];
         _templateJsonDic = [NSJSONSerialization JSONObjectWithData:templateJsonData options:1 error:nil];
         _rcForwardQueue = dispatch_queue_create("com.rongcloud.forwardQueue", DISPATCH_QUEUE_SERIAL);
@@ -143,16 +144,55 @@
 
 #pragma mark - Private Methods
 
+- (RCMessageContent *)forwardContentForSource:(RCMessageContent *)source {
+    RCMessageContent *content;
+    if ([source isKindOfClass:[RCReferenceMessage class]]) {
+        content = [RCTextMessage messageWithContent:((RCReferenceMessage *)source).content];
+    } else if ([source isKindOfClass:[RCVoiceMessage class]]) {
+        RCVoiceMessage *voice = (RCVoiceMessage *)source;
+        content = [RCVoiceMessage messageWithAudio:voice.wavAudioData duration:voice.duration];
+    } else if ([source isKindOfClass:[RCFileMessage class]]) {
+        RCFileMessage *file = (RCFileMessage *)source;
+        RCFileMessage *forwarded = [[RCFileMessage alloc] init];
+        forwarded.localPath = file.localPath;
+        forwarded.fileUrl = file.fileUrl;
+        forwarded.name = file.name;
+        forwarded.type = file.type;
+        forwarded.size = file.size;
+        content = forwarded;
+    } else if ([source isKindOfClass:NSClassFromString(@"RCLocationMessage")]) {
+        RCLocationMessage *location = (RCLocationMessage *)source;
+        RCLocationMessage *forwarded = [[[source class] alloc] init];
+        forwarded.location = location.location;
+        forwarded.locationName = location.locationName;
+        forwarded.thumbnailImage = location.thumbnailImage;
+        forwarded.type = location.type;
+        content = forwarded;
+    } else {
+        NSData *data = [source encode];
+        if (!data) {
+            return nil;
+        }
+        content = [[[source class] alloc] init];
+        [content decodeWithData:data];
+        content.mentionedInfo = nil;
+        content.senderUserInfo = nil;
+        return content;
+    }
+    content.extra = source.extra;
+    content.auditInfo = source.auditInfo;
+    content.destructDuration = source.destructDuration;
+    return content;
+}
+
 - (void)sendMessageOneByone:(NSArray *)messageList
          selectConversation:(NSArray *)conversationList
                   isCombine:(BOOL)isCombine {
     for (RCMessageModel *message in messageList) {
-        message.content.mentionedInfo = nil;
-        message.content.senderUserInfo = nil;
         for (RCConversation *conversation in conversationList) {
             [self forwardWithConversationType:conversation.conversationType
                                      targetId:conversation.targetId
-                                      content:message.content
+                                      content:[self forwardContentForSource:message.content]
                                     isCombine:isCombine];
         }
     }
@@ -236,7 +276,8 @@
         if (textMessage.content) {
             [summaryContent appendString:textMessage.content];
         }
-    } else if ([messageModel.objectName isEqualToString:RCImageMessageTypeIdentifier]) {
+    } else if (([messageModel.objectName isEqualToString:RCImageV2MessageTypeIdentifier] ||
+                [messageModel.objectName isEqualToString:RCImageMessageTypeIdentifier])) {
         [summaryContent appendString:RCLocalizedString(RCImageMessageTypeIdentifier)];
     } else if ([messageModel.objectName isEqualToString:@"RC:ImgTextMsg"]) {
         [summaryContent appendString:RCLocalizedString(@"RC:ImgTextMsg")];
@@ -333,6 +374,33 @@
     return sightSize;
 }
 
+- (NSString *)imageV2HTMLImages:(RCImageV2Message *)message {
+    NSMutableArray<NSDictionary *> *images = [NSMutableArray array];
+    for (RCImageInfo *image in message.images) {
+        NSMutableDictionary *item = [@{
+            @"type": @(image.type),
+            @"width": @(image.width),
+            @"height": @(image.height),
+            @"size": @(image.size),
+            @"format": image.format ?: @""
+        } mutableCopy];
+        NSURL *url = [NSURL URLWithString:image.remoteUrl ?: @""];
+        NSString *scheme = url.scheme.lowercaseString;
+        if (url.host.length > 0 && ([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) {
+            item[@"remoteUrl"] = image.remoteUrl;
+        }
+        [images addObject:item];
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:images options:0 error:nil];
+    NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"[]";
+    // JSON 放入单引号 HTML 属性中，先转义 &，避免实体被重复解释。
+    json = [json stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"];
+    json = [json stringByReplacingOccurrencesOfString:@"'" withString:@"&#39;"];
+    json = [json stringByReplacingOccurrencesOfString:@"\"" withString:@"&quot;"];
+    json = [json stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
+    return [json stringByReplacingOccurrencesOfString:@">" withString:@"&gt;"];
+}
+
 - (NSMutableString *)p_generalTitleStyle:(RCMessageModel *)model
                                 userInfo:(RCUserInfo *)userInfo
                          ifSplitPortrait:(BOOL)ifSplitPortrait {
@@ -362,6 +430,13 @@
 
         RCForwardReplace(templateString, TAG_SIZE, [RCKitUtility getReadableStringForFileSize:sightSize]);
         RCForwardReplace(templateString, TAG_IMGEBASE64, [self UIImageToBase64Str:message.thumbnailImage]);
+    } else if ([model.objectName isEqualToString:RCImageV2MessageTypeIdentifier]) {
+        templateString = [self.templateJsonDic[RCImageV2MessageTypeIdentifier] mutableCopy];
+        templateString = [self generalTitleStyle:templateString
+                                        userInfo:userInfo
+                                        sentTime:model.sentTime
+                                 ifSplitPortrait:ifSplitPortrait];
+        RCForwardReplace(templateString, @"{%images%}", [self imageV2HTMLImages:(RCImageV2Message *)model.content]);
     } else if ([model.objectName isEqualToString:RCImageMessageTypeIdentifier]) {
         RCImageMessage *message = (RCImageMessage *)model.content;
         templateString = [[self.templateJsonDic objectForKey:RCImageMessageTypeIdentifier] mutableCopy];
@@ -539,21 +614,28 @@
                            targetId:(NSString *)targetId
                             content:(RCMessageContent *)content
                           isCombine:(BOOL)isCombine {
+    if ([content isKindOfClass:RCImageV2Message.class]) {
+        // 空 URL 的缩略图也可能是接收端所需的本地生成规格。
+        content = [RCImageV2Message messageWithImages:((RCImageV2Message *)content).images];
+    }
     if (isCombine) {
-        [[RCIM sharedRCIM] sendMediaMessage:type
-            targetId:targetId
-            content:content
+        RCMessage *message = [[RCMessage alloc] initWithType:type
+                                                    targetId:targetId
+                                                   direction:MessageDirection_SEND
+                                                    content:content];
+        [[RCIM sharedRCIM] sendMediaMessage:message
             pushContent:nil
             pushData:nil
-            progress:^(int progress, long messageId) {
+            attached:nil
+            progress:^(int progress, RCMessage *progressMessage) {
             }
-            success:^(long messageId) {
+            successBlock:^(RCMessage *successMessage) {
 
             }
-            error:^(RCErrorCode errorCode, long messageId) {
+            errorBlock:^(RCErrorCode errorCode, RCMessage *errorMessage) {
 
             }
-            cancel:^(long messageId){
+            cancel:^(RCMessage *cancelMessage){
 
             }];
     } else {
